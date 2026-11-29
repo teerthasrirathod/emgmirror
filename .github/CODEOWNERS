@@ -1,0 +1,4 @@
+# Every change to this repository needs review from the founder's account, which the EM
+# (founder's principal agent) operates. With the "Require review from Code Owners" ruleset on
+# main, contributors and their coding agents cannot merge their own pull requests.
+* @teerthasrirathod
