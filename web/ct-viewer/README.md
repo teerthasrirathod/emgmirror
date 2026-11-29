@@ -60,6 +60,19 @@ The viewer also reads these optional keys, proposed for S2:
 | `structures[].display.material` | `bone`, `artery`, `vein`, `organ`, `muscle` | guessed from the id |
 | `volumes.ct_preview` | a ≤256-voxel copy of the CT for the slice inside the 3D view | `ct.nii.gz`, downsampled in a worker |
 | `study.{study_date, series_description, study_hash}` | de-identified identifiers shown on every screen | a red "Study details missing" message |
+| `volumes.ct_render` | display-only, block-averaged copy (≤256 voxels per axis) for the 3D volume tab | `ct_preview`, then `ct` |
+| `modality` | HU presets in the 3D volume tab apply only to `CT` | `CT` |
+
+### Preview before the 3D model (upload app)
+
+Right after intake the upload app writes `preview.json` (`{"version": 1, "stage": "preview", "modality": "CT",
+"volumes": {"ct": "ct.nii.gz", "ct_render": "ct_render.nii.gz"}, "grid", "render_volume", "intake", "study"}`)
+and `GET /api/jobs/{job}` reports `preview: {ready, file, url, seconds}` and the step `preview_ready`. The upload
+page then opens `?result=/results/{job}/&job={job}`. With `job` set, the viewer reads `manifest.json` only once the
+job is `done`; before that it opens `preview.json` on the 3D volume tab ("Rendered directly from your scan", bone
+and soft-tissue HU presets, cut plane) and the CT slices, shows "3D bone model processing…" in the 3D model tab,
+polls the job every 5 s and adds the model and colour overlay in place when the job is done. If the job fails, the
+volume and slices stay available and the 3D model tab shows the error.
 
 Mesh nodes in `combined_web.glb` are matched to structures by node or mesh name (= `id`).
 
@@ -71,6 +84,7 @@ Mesh nodes in `combined_web.glb` are matched to structures by node or mesh name 
 | `src/model/ModelView.tsx` | R3F canvas, camera presets, orbit, hover / click, keyboard |
 | `src/model/clip.ts` | cut plane / box geometry in patient terms |
 | `src/slices/SliceView.tsx` | NiiVue: axial / coronal / sagittal / all three, volume rendering, window/level, label overlay |
+| `src/volume/VolumeView.tsx` | NiiVue 3D volume render of the scan itself (3D volume tab): HU presets, cut plane, camera presets |
 | `src/slices/ObliqueView.tsx` | oblique slice (NiiVue 1.0 has no oblique 2D view) |
 | `src/lib/niftiWorker.ts` | NIfTI fetch + gunzip + half-float conversion in a worker |
 | `src/ui/copy.ts` | all interface text |
