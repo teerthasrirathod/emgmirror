@@ -11,6 +11,7 @@ type Phase =
 const STEP_LABEL: Record<string, string> = {
   received: 'Waiting in line',
   reading: 'Reading the scan',
+  preview_ready: 'Opening the 3D volume',
   segmenting: 'Finding bones, organs and vessels',
   'building 3D': 'Building the 3D model',
   done: 'Done',
@@ -78,7 +79,8 @@ export default function UploadHome() {
     document.documentElement.dataset.theme = 'dark'
   }, [])
 
-  // poll the job until the 3D model is ready, then open the viewer
+  // poll the job until the scan can be viewed (the 3D volume, right after reading), then open the viewer;
+  // the viewer keeps following the job and adds the 3D model when it is ready
   useEffect(() => {
     if (phase.kind !== 'processing') return
     let stop = false
@@ -89,7 +91,7 @@ export default function UploadHome() {
         if (!r.ok) throw new Error('This job is no longer available.')
         const s = await r.json()
         if (stop) return
-        if (s.state === 'done') location.href = `/?result=${encodeURIComponent(`/results/${phase.job}/`)}`
+        if (s.state === 'done' || s.preview?.ready) location.href = `/?result=${encodeURIComponent(`/results/${phase.job}/`)}&job=${phase.job}`
         else if (s.state === 'failed') setPhase({ kind: 'failed', message: s.error || 'Processing failed.' })
         else if (s.step !== phase.step) setPhase({ ...phase, step: s.step })
       } catch (e) {

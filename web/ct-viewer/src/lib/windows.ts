@@ -19,3 +19,14 @@ export function preset(name: Exclude<PresetName, 'custom'>): WindowState {
   const p = WINDOW_PRESETS.find((x) => x.name === name)!
   return { centre: p.centre, width: p.width, preset: name }
 }
+
+/**
+ * Volume-render presets (CT only). Voxels below `centre - width / 2` HU are transparent and opacity ramps up
+ * across the window, so "Bone" keeps only dense bone and "Soft tissue" starts at the fat and skin surface.
+ */
+export type VolumePresetName = 'bone' | 'soft'
+
+export const VOLUME_PRESETS: { name: VolumePresetName; label: string; centre: number; width: number; colormap: string }[] = [
+  { name: 'bone', label: 'Bone', centre: 550, width: 900, colormap: 'ctv_bone' },
+  { name: 'soft', label: 'Soft tissue', centre: 75, width: 450, colormap: 'ctv_soft' },
+]
