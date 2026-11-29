@@ -2,7 +2,9 @@
 
 One process: serves the built viewer, accepts one CT upload per job (NIfTI or a zip of DICOM files),
 runs the segmentation engine (``emgmirror.ctseg``) and the mesh pipeline (``emgmirror.ctmesh``) in a
-single background worker, and serves the result folder the viewer opens.
+single background worker, and serves the result folder the viewer opens. Right after intake the
+canonical volume is published with ``result/preview.json`` (job step ``preview_ready``) so the viewer can
+show a 3D volume render while segmentation and meshing continue.
 
 Privacy: the derived NIfTI contains image pixels and physical geometry, not the DICOM headers.
 The original upload package is retained and may still contain identifying DICOM tags. Jobs older
@@ -51,7 +53,9 @@ JOBS.mkdir(parents=True, exist_ok=True)
 work: "queue.Queue[str]" = queue.Queue()
 app = FastAPI(title="CT to 3D", docs_url=None, redoc_url=None)
 
-STEPS = ["received", "reading", "segmenting", "building 3D", "done"]
+STEPS = ["received", "reading", "preview_ready", "segmenting", "building 3D", "done"]
+PREVIEW_FILE = "preview.json"
+RENDER_MAX_DIM = 256
 
 
 def _job_dir(job: str) -> Path:
@@ -96,6 +100,70 @@ def _to_nifti(job: str, d: Path) -> Path:
     out = d / "ct.nii.gz"
     normalize_upload(up, d, out, max_expanded_bytes=6 * MAX_UPLOAD)
     return out
+
+
+def _write_json(f: Path, doc: dict) -> None:
+    """Write JSON atomically so a viewer polling the result folder never reads half a file."""
+    tmp = f.with_name(f.name + ".tmp")
+    tmp.write_text(json.dumps(doc), encoding="utf-8")
+    tmp.replace(f)
+
+
+def _render_volume(src: Path, dst: Path, max_dim: int = RENDER_MAX_DIM) -> dict:
+    """Block-average the canonical CT to at most ``max_dim`` voxels per axis for the 3D volume render.
+
+    Display only: the slice views, segmentation and meshing all read the full-resolution volume.
+    ``BinShrink`` averages whole voxel blocks and keeps the physical extent and orientation.
+    """
+    import SimpleITK as sitk
+
+    img = sitk.ReadImage(str(src))
+    factors = [max(1, -(-int(n) // max_dim)) for n in img.GetSize()]
+    if all(f == 1 for f in factors):
+        shutil.copy2(src, dst)
+        return {"operation": "none", "resampled": False, "source_grid": _grid(img), "output_grid": _grid(img)}
+    out = sitk.BinShrink(img, factors)
+    sitk.WriteImage(out, str(dst), True)
+    return {"operation": "block-average downsample for 3D volume rendering only", "resampled": True,
+            "shrink_factors_xyz": factors, "source_grid": _grid(img), "output_grid": _grid(out)}
+
+
+def _write_preview(job: str, d: Path, ct: Path, t0: float, modality: str = "CT") -> None:
+    """Publish the canonical volume as a viewable preview before segmentation starts.
+
+    Writes ``result/ct.nii.gz``, a display-only ``result/ct_render.nii.gz`` and ``result/preview.json``,
+    then marks the job ``preview_ready``. The full ``manifest.json`` is only written when meshing succeeds,
+    so the mesher's ``ok_if`` check and older viewers are unaffected. A failure here never blocks
+    segmentation.
+    """
+    try:
+        import SimpleITK as sitk
+
+        res = d / "result"
+        res.mkdir(exist_ok=True)
+        shutil.copy2(ct, res / "ct.nii.gz")
+        render = _render_volume(ct, res / "ct_render.nii.gz")
+        reader = sitk.ImageFileReader()
+        reader.SetFileName(str(ct))
+        reader.ReadImageInformation()
+        intake_file = d / "intake.json"
+        doc = {
+            "version": 1,
+            "stage": "preview",
+            "modality": modality,
+            "volumes": {"ct": "ct.nii.gz", "ct_render": "ct_render.nii.gz"},
+            "grid": _grid(reader),
+            "render_volume": render,
+            "intake": json.loads(intake_file.read_text(encoding="utf-8")) if intake_file.exists() else None,
+            "study": {"study_date": None, "series_description": "Uploaded CT", "study_hash": job[:12]},
+        }
+        _write_json(res / PREVIEW_FILE, doc)
+        seconds = round(time.time() - t0, 1)
+        _status(d, step="preview_ready", preview={"ready": True, "file": PREVIEW_FILE,
+                                                  "url": f"/results/{job}/", "seconds": seconds})
+        _log(job, f"preview ready in {seconds:.1f}s")
+    except Exception as e:  # noqa: BLE001 - the preview is an enhancement; segmentation still runs
+        _log(job, f"preview failed: {type(e).__name__}")
 
 
 def _grid(img) -> dict:
@@ -187,6 +255,7 @@ def _process(job: str) -> None:
     try:
         _status(d, state="running", step="reading")
         ct = _to_nifti(job, d)
+        _write_preview(job, d, ct, t0)
         _status(d, step="segmenting")
         seg = d / "seg"
         cmd = [sys.executable, "-m", "emgmirror.ctseg", "run", "--input", str(ct), "--out", str(seg),
@@ -208,7 +277,8 @@ def _process(job: str) -> None:
              job, d, ok_if=res / "manifest.json",
              # one thread per mesh worker: the pool already uses the CPUs
              env={"OMP_NUM_THREADS": "1", "VTK_SMP_MAX_THREADS": "1"})
-        shutil.copy2(ct, res / "ct.nii.gz")
+        if not (res / "ct.nii.gz").exists():  # normally already published with the preview
+            shutil.copy2(ct, res / "ct.nii.gz")
         if labels_to_ct["resampled"]:
             shutil.copy2(seg / "labels.nii.gz", res / "labels_model_grid.nii.gz")
         shutil.copy2(labels_native, res / "labels.nii.gz")
@@ -218,6 +288,10 @@ def _process(job: str) -> None:
         m = json.loads((res / "manifest.json").read_text())
         m.setdefault("volumes", {})
         m["volumes"].update({"ct": "ct.nii.gz", "labels": "labels.nii.gz"})
+        if (res / "ct_render.nii.gz").exists():
+            m["volumes"]["ct_render"] = "ct_render.nii.gz"
+        m["stage"] = "complete"
+        m.setdefault("modality", "CT")
         if labels_to_ct["resampled"]:
             m["volumes"]["labels_model_grid"] = "labels_model_grid.nii.gz"
         if model_input.exists():
@@ -260,7 +334,7 @@ def _process(job: str) -> None:
             }, indent=2), encoding="utf-8")
         m["analysis"] = {"file": "analysis.json"}
         m.setdefault("study", {"study_date": None, "series_description": "Uploaded CT", "study_hash": job[:12]})
-        (res / "manifest.json").write_text(json.dumps(m))
+        _write_json(res / "manifest.json", m)
         shutil.rmtree(seg, ignore_errors=True)
         _status(d, state="done", step="done", seconds=round(time.time() - t0))
         _log(job, f"done in {time.time() - t0:.0f}s")
