@@ -187,23 +187,37 @@ def test_render_volume_downsamples_and_keeps_extent(tmp_path):
     img = _volume(size=(300, 40, 520), spacing=(0.5, 0.7, 0.6))
     src = tmp_path / "ct.nii.gz"
     sitk.WriteImage(img, str(src), True)
-    info = server._render_volume(src, tmp_path / "render.nii.gz", max_dim=256)
+    info = server._render_volume(src, tmp_path / "render.nii.gz", max_voxels=1_000_000, max_dim=256)
     out = sitk.ReadImage(str(tmp_path / "render.nii.gz"))
     assert info["resampled"] is True
-    assert info["shrink_factors_xyz"] == [2, 1, 3]
     assert max(out.GetSize()) <= 256
-    assert out.GetSize() == (150, 40, 173)
-    assert out.GetSpacing() == pytest.approx((1.0, 0.7, 1.8))
+    assert out.GetNumberOfPixels() <= 1_000_000
+    # near-isotropic output: no axis more than 1.5x coarser than another
+    assert max(out.GetSpacing()) / min(out.GetSpacing()) <= 1.5
     assert out.GetDirection() == pytest.approx(img.GetDirection())
     # physical extent is kept to within one source voxel per axis
     for n0, s0, n1, s1 in zip(img.GetSize(), img.GetSpacing(), out.GetSize(), out.GetSpacing()):
         assert abs(n0 * s0 - n1 * s1) <= s1
 
 
+def test_render_factors_keep_long_axis_for_whole_body_scans():
+    # 512x512x800 at 0.7x0.7x1.0 mm: the old 256-per-axis cap gave factors 2,2,4 (1.4x1.4x4.0 mm, visible banding)
+    f = server._render_factors((512, 512, 800), (0.7, 0.7, 1.0))
+    out = [n // k for n, k in zip((512, 512, 800), f)]
+    spacing = [s * k for s, k in zip((0.7, 0.7, 1.0), f)]
+    assert f[2] < 4  # the long axis is no longer shrunk twice as hard as the others
+    assert out[0] * out[1] * out[2] <= server.RENDER_MAX_VOXELS
+    assert max(spacing) / min(spacing) <= 1.5
+    # small scans are left alone
+    assert server._render_factors((256, 256, 120), (0.8, 0.8, 1.0)) == [1, 1, 1]
+    # the per-axis ceiling still applies
+    assert server._render_factors((100, 100, 2000), (1.0, 1.0, 0.5))[2] >= 4
+
+
 def test_preview_failure_does_not_block_segmentation(job_dir, monkeypatch):
     calls = []
 
-    def broken_render(src, dst, max_dim=256):
+    def broken_render(src, dst, *a, **kw):
         raise OSError("disk full")
 
     def fake_run(cmd, job, d, ok_if=None, env=None):
