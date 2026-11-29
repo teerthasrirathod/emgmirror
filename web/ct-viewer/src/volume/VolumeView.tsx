@@ -33,8 +33,10 @@ export interface VolumeClip {
 
 export interface VolumeViewProps {
   url: string
-  /** HU presets apply only to CT; other modalities use the data range in grey */
+  /** HU presets apply only to CT; other modalities are shown in grey */
   ct: boolean
+  /** non-CT only: initial display range from the result's window hints (otherwise the data range) */
+  range?: { low: number; high: number } | null
   preset: VolumePresetName
   clip: VolumeClip
   view: { name: ViewPreset; seq: number }
@@ -72,7 +74,9 @@ export default function VolumeView(p: VolumeViewProps) {
       try {
         await nv.attachToCanvas(canvas.current!)
         for (const [name, cm] of Object.entries(COLORMAPS)) nv.addColormap(name, cm)
-        const vol = p.ct ? { url: p.url, name: 'ct.nii.gz', ...presetOf(p.preset) } : { url: p.url, name: 'volume.nii.gz', colormap: 'gray' }
+        const vol = p.ct
+          ? { url: p.url, name: 'ct.nii.gz', ...presetOf(p.preset) }
+          : { url: p.url, name: 'volume.nii.gz', colormap: 'gray', ...(p.range ? { calMin: p.range.low, calMax: p.range.high } : {}) }
         await nv.loadVolumes([vol] as never)
         if (cancelled) return
         nv.isLegendVisible = false
@@ -103,6 +107,12 @@ export default function VolumeView(p: VolumeViewProps) {
     if (!nv || !ready || !p.ct) return
     void nv.setVolume(0, presetOf(p.preset))
   }, [p.preset, p.ct, ready])
+
+  useEffect(() => {
+    const nv = nvRef.current
+    if (!nv || !ready || p.ct || !p.range) return
+    void nv.setVolume(0, { calMin: p.range.low, calMax: p.range.high })
+  }, [p.range?.low, p.range?.high, p.ct, ready])
 
   useEffect(() => {
     const nv = nvRef.current

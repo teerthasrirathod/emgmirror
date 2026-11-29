@@ -74,6 +74,17 @@ and soft-tissue HU presets, cut plane) and the CT slices, shows "3D bone model p
 polls the job every 5 s and adds the model and colour overlay in place when the job is done. If the job fails, the
 volume and slices stay available and the 3D model tab shows the error.
 
+### Volume-only results (MR)
+
+A final manifest with `kind: "volume_only"` (or no `combined` key) has no 3D model. The viewer opens it on the
+3D volume tab when `classification` is `volumetric` (a bare value or the classifier record's `classification`),
+otherwise on the slices tab; the 3D model tab shows "No 3D model for this scan type" and polling stops once
+the job is done. For non-CT `modality` the Bone / Soft tissue presets and HU window presets are hidden, contrast
+starts from `display_window_hints` (`centre`/`width`, else `low`/`high`, else the data range) and no HU wording
+is shown. Manifest `warnings` are shown as a notice above the 3D volume and the slices. On the upload page,
+NIfTI / NRRD / MetaImage uploads send the CT / MRI choice as `modality=` on `POST /api/jobs`; DICOM and ZIP
+uploads send none (the server reads the Modality tag).
+
 Mesh nodes in `combined_web.glb` are matched to structures by node or mesh name (= `id`).
 
 ## Layout

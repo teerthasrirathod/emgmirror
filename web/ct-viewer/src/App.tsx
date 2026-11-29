@@ -1,8 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
-import { isCT, join, loadAnalysis, loadJob, loadManifest, loadPreview, normalise, validJob, type AnalysisResult, type JobStatus, type Manifest, type Preview, type Structure } from './lib/manifest'
+import { hasModel, join, loadAnalysis, loadJob, loadManifest, loadPreview, normalise, scanInfo, validJob, type AnalysisResult, type JobStatus, type Manifest, type Preview, type Structure } from './lib/manifest'
 import { loadVolume, type VolumeResult } from './lib/volume'
-import { preset, VOLUME_PRESETS, WINDOW_PRESETS, type VolumePresetName, type WindowState } from './lib/windows'
+import { preset, rangeWindow, VOLUME_PRESETS, WINDOW_PRESETS, type VolumePresetName, type WindowState } from './lib/windows'
 import { DEFAULT_CLIP, type ClipState } from './model/clip'
 import type { StructureState, ViewPreset } from './model/ModelView'
 import type { SliceLayout } from './slices/SliceView'
@@ -149,6 +149,16 @@ export default function App() {
       if (m.analysis?.file) {
         void loadAnalysis(base, m.analysis.file).then(setAnalysis).catch((e) => setAnalysisError(String(e?.message ?? e)))
       }
+      if (!hasModel(m)) {
+        // no 3D model (MR and other volume-only results): a volumetric series opens on the 3D volume, others on the slices
+        const target: Tab = scanInfo(m, null).classification === 'volumetric' ? 'volume' : 'slices'
+        setTab((cur) => {
+          const next = cur === 'model' ? target : cur
+          if (next === 'volume') setVolumeOpened(true)
+          if (next === 'slices') setSlicesOpened(true)
+          return next
+        })
+      }
       const s = normalise(m)
       setStructures(s)
       // the body surface (skin and fat) starts hidden so the anatomy inside is visible; one click shows it
@@ -183,8 +193,13 @@ export default function App() {
         const p = await loadPreview(base)
         if (!live) return
         setPreview(p)
-        setTab('volume')
-        setVolumeOpened(true)
+        if (scanInfo(null, p).classification === '2d_multislice') {
+          setTab('slices')
+          setSlicesOpened(true)
+        } else {
+          setTab('volume')
+          setVolumeOpened(true)
+        }
       } catch (e) {
         const err = (manifestError ?? e) as Error
         if (live) setError(String(err?.message ?? err))
@@ -243,7 +258,7 @@ export default function App() {
 
   // version of the result as delivered, then the review record for it
   useEffect(() => {
-    if (!manifest) return
+    if (!hasModel(manifest)) return
     modelHash(join(base, 'manifest.json'), join(base, manifest.combined.web))
       .then((h) => setRecord(loadRecord(h)))
       .catch(() => setRecord(null))
@@ -378,7 +393,7 @@ export default function App() {
   const doSaveOffline = async () => {
     if (!manifest) return
     const v = manifest.volumes ?? {}
-    const files = ['manifest.json', manifest.combined.web, v.ct ?? 'ct.nii.gz', v.labels ?? 'labels.nii.gz', ...(v.ct_preview ? [v.ct_preview] : []), ...(v.labels_preview ? [v.labels_preview] : [])].map((f) => join(base, f))
+    const files = ['manifest.json', ...(hasModel(manifest) ? [manifest.combined.web] : []), v.ct ?? 'ct.nii.gz', v.labels ?? 'labels.nii.gz', ...(v.ct_preview ? [v.ct_preview] : []), ...(v.labels_preview ? [v.labels_preview] : [])].map((f) => join(base, f))
     setSaveState(COPY.savingOffline(0, files.length))
     try {
       const urls = [...new Set([...offlineUrls(files), ...(await builtAssets())])]
@@ -401,17 +416,41 @@ export default function App() {
   const sel = selected >= 0 ? structures[selected] : null
   const ctUrl = manifest ? join(base, manifest.volumes?.ct_preview ?? manifest.volumes?.ct ?? 'ct.nii.gz') : preview ? join(base, preview.volumes.ct) : ''
   // the 3D volume prefers the display-only block-averaged copy: a fraction of the download and GPU memory
-  const renderVols: { ct?: string; ct_render?: string; ct_preview?: string } | null = manifest ? (manifest.volumes ?? {}) : (preview?.volumes ?? null)
+  // (a volume-only manifest does not list the render copy the preview published: keep using it)
+  const renderVols: { ct?: string; ct_render?: string; ct_preview?: string } | null = manifest
+    ? { ...(preview?.volumes.ct_render ? { ct_render: preview.volumes.ct_render } : {}), ...(manifest.volumes ?? {}) }
+    : (preview?.volumes ?? null)
   const renderUrl = renderVols ? join(base, renderVols.ct_render ?? renderVols.ct_preview ?? renderVols.ct ?? 'ct.nii.gz') : ''
-  const volumeIsCT = isCT(manifest?.modality ?? preview?.modality)
+  const scan = useMemo(() => scanInfo(manifest, preview), [manifest, preview])
+  const volumeIsCT = scan.ct
+  const modelOk = hasModel(manifest)
+  // no model will come: a volume-only result, or a non-CT scan still in preview
+  const noModel = scan.volumeOnly || (!manifest && !!preview && !scan.ct)
   const fromUpload = !!job || base.startsWith('/results/')
-  const modelFailed = !manifest && jobStatus?.state === 'failed'
-  const labelsUrl = manifest ? join(base, manifest.volumes?.labels_preview ?? manifest.volumes?.labels ?? 'labels.nii.gz') : null
+  const modelFailed = !manifest && !noModel && jobStatus?.state === 'failed'
+  // volume-only results have no labels unless the manifest lists them
+  const labelsFile = manifest ? (manifest.volumes?.labels_preview ?? manifest.volumes?.labels ?? (scan.volumeOnly ? null : 'labels.nii.gz')) : null
+  const labelsUrl = labelsFile ? join(base, labelsFile) : null
+
+  // non-CT scans: contrast starts from the result's display window hints, or the data range once loaded
+  const [autoWin, setAutoWin] = useState<WindowState | null>(null)
+  const rangeKey = scan.range ? `${scan.range.low}:${scan.range.high}` : ''
+  useEffect(() => {
+    if (scan.ct) return
+    const w = scan.range ? rangeWindow(scan.range) : { centre: NaN, width: NaN, preset: 'auto' as const }
+    setAutoWin(scan.range ? w : null)
+    setWin(w)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scan.ct, rangeKey])
+  const onSliceWindow = useCallback((w: WindowState) => {
+    if (w.preset === 'auto') setAutoWin((cur) => cur ?? w)
+    setWin(w)
+  }, [])
 
   // the simple build has no theme toggle (the viewer follows the system theme)
   void setThemePref
 
-  const windowSelect = (
+  const windowSelect = volumeIsCT ? (
     <label className="field">
       <span>{COPY.windowLabel}</span>
       <select
@@ -426,7 +465,26 @@ export default function App() {
         {win.preset === 'custom' && <option value="custom">{COPY.windowCustom(win)}</option>}
       </select>
     </label>
+  ) : (
+    <label className="field">
+      <span>{COPY.windowLabel}</span>
+      <select value={win.preset === 'custom' ? 'custom' : 'auto'} onChange={(e) => e.target.value === 'auto' && autoWin && setWin(autoWin)}>
+        <option value="auto">{COPY.windowAuto}</option>
+        {win.preset === 'custom' && <option value="custom">{COPY.windowCustom(win)}</option>}
+      </select>
+    </label>
   )
+
+  const warningsBanner =
+    scan.warnings.length > 0 ? (
+      <div className="scan-warnings" role="note" aria-label={COPY.scanWarnings} data-testid="scan-warnings">
+        <ul>
+          {scan.warnings.map((w, i) => (
+            <li key={`${i}-${w}`}>{w}</li>
+          ))}
+        </ul>
+      </div>
+    ) : null
 
   return (
     <div className={`app simple ${panelOpen ? 'panel-open' : ''} ${reference ? 'reference' : ''} ${reviewOpen ? 'review-open' : ''}`}>
@@ -459,7 +517,7 @@ export default function App() {
               setSlicesOpened(true)
             }}
           >
-            {COPY.tabSlices}
+            {volumeIsCT ? COPY.tabSlices : COPY.tabSlicesScan}
           </button>
           <button
             role="tab"
@@ -478,7 +536,7 @@ export default function App() {
             {COPY.structures}
           </button>
           {!reference && (
-            <button className="ghost" onClick={() => setShowDownloads(true)} disabled={!manifest}>
+            <button className="ghost" onClick={() => setShowDownloads(true)} disabled={!modelOk}>
               {COPY.downloads}
             </button>
           )}
@@ -498,11 +556,18 @@ export default function App() {
       )}
 
       <aside id="sidebar" className="sidebar" aria-label={COPY.structures}>
-        <ProcessingReport report={manifest?.processing} />
-        {!manifest && preview && (
+        <ProcessingReport report={manifest?.processing} volumeOnly={scan.volumeOnly} />
+        {noModel ? (
           <p className="source-note" role="note">
-            {modelFailed ? COPY.modelFailed : COPY.modelPendingSidebar}
+            {COPY.noModelSidebar}
           </p>
+        ) : (
+          !manifest &&
+          preview && (
+            <p className="source-note" role="note">
+              {modelFailed ? COPY.modelFailed : COPY.modelPendingSidebar}
+            </p>
+          )
         )}
         {manifest?.source?.segmentation_kind && (
           <p className="source-note" role="note">
@@ -557,7 +622,7 @@ export default function App() {
         )}
 
         <section className={`view model-view ${tab === 'model' ? '' : 'hidden'}`} aria-label={COPY.tabModel}>
-          {manifest && (
+          {modelOk && (
             <div className="toolbar" role="toolbar" aria-label={COPY.viewToolbar}>
               <div className="group" role="group" aria-label={COPY.cameraLabel}>
                 {PRESETS.map((p) => (
@@ -603,7 +668,7 @@ export default function App() {
             </div>
           )}
 
-          {manifest && clip.mode !== 'off' && (
+          {modelOk && clip.mode !== 'off' && (
             <div className="cut-panel" role="group" aria-label={COPY.cutSettings}>
               {clip.mode === 'plane' && (
                 <>
@@ -637,7 +702,7 @@ export default function App() {
           )}
 
           <div className="canvas-wrap" data-testid="model-canvas" tabIndex={0} role="img" aria-roledescription={COPY.canvasRole} aria-label={COPY.canvasLabel}>
-            {manifest && (
+            {modelOk && (
               <Suspense fallback={null}>
                 <ModelView
                   glbUrl={join(base, manifest.combined.web)}
@@ -678,13 +743,27 @@ export default function App() {
                 {`Distance ${(measurePts[0].distanceTo(measurePts[1]) * 1000).toFixed(1)} millimetres`}
               </p>
             )}
-            {manifest && !modelReady && !error && (
+            {modelOk && !modelReady && !error && (
               <div className="loading" role="status">
                 <span className="spinner" aria-hidden="true" />
                 {COPY.loadingModel}
               </div>
             )}
-            {!manifest && preview && (
+            {noModel && (
+              <div className="model-pending" role="status" data-testid="model-none">
+                <p className="mp-title">{COPY.noModel}</p>
+                <p>{COPY.noModelNote}</p>
+                <button
+                  onClick={() => {
+                    setTab('volume')
+                    setVolumeOpened(true)
+                  }}
+                >
+                  {COPY.tabVolume}
+                </button>
+              </div>
+            )}
+            {!manifest && preview && !noModel && (
               <div className={`model-pending ${modelFailed ? 'failed' : ''}`} role="status" aria-live="polite" data-testid="model-pending">
                 {!modelFailed && <span className="spinner" aria-hidden="true" />}
                 <p className="mp-title">{modelFailed ? COPY.modelFailed : COPY.modelPending}</p>
@@ -801,6 +880,7 @@ export default function App() {
               </button>
             </div>
           </div>
+          {warningsBanner}
           {volClip.on && (
             <div className="cut-panel" role="group" aria-label={COPY.cutSettings}>
               <Range label={COPY.cutDepth} value={volClip.depth} min={-0.9} max={0.9} step={0.01} onChange={(v) => setVolClip((c) => ({ ...c, depth: v }))} fmt={(v) => `${Math.round(((v + 0.9) / 1.8) * 100)}%`} />
@@ -814,6 +894,7 @@ export default function App() {
                 <VolumeView
                   url={renderUrl}
                   ct={volumeIsCT}
+                  range={scan.range}
                   preset={volPreset}
                   clip={volClip}
                   view={volView}
@@ -825,7 +906,7 @@ export default function App() {
             )}
             <div className="volume-caption" role="note">
               <strong>{fromUpload ? COPY.volumeSource : COPY.volumeSourceSample}</strong>
-              <span>{COPY.volumeSourceNote}</span>
+              <span>{volumeIsCT ? COPY.volumeSourceNote : COPY.volumeSourceNoteSignal}</span>
             </div>
             {volStatus.loading && (
               <div className="loading" role="status">
@@ -846,7 +927,7 @@ export default function App() {
           <div className="toolbar" role="toolbar" aria-label={COPY.sliceToolbar}>
             <div className="group" role="group" aria-label={COPY.layoutLabel}>
               {(['axial', 'coronal', 'sagittal', 'multi', 'oblique', 'render'] as SliceMode[]).map((m) => (
-                <button key={m} aria-pressed={sliceMode === m} onClick={() => setSliceMode(m)} disabled={m === 'oblique' && !manifest}>
+                <button key={m} aria-pressed={sliceMode === m} onClick={() => setSliceMode(m)} disabled={m === 'oblique' && !modelOk}>
                   {COPY.sliceMode[m]}
                 </button>
               ))}
@@ -873,6 +954,7 @@ export default function App() {
               {labelsUrl && <Range label={COPY.labelOverlay} value={labelOpacity} min={0} max={1} step={0.05} onChange={setLabelOpacity} fmt={(v) => (v < 0.01 ? COPY.off : `${Math.round(v * 100)}%`)} />}
             </div>
           </div>
+          {warningsBanner}
           {sliceMode === 'oblique' && (
             <div className="cut-panel" role="group" aria-label={COPY.obliqueSettings}>
               <label className="field">
@@ -898,17 +980,18 @@ export default function App() {
                   visible={visibleList}
                   layout={sliceMode as SliceLayout}
                   window={win}
-                  onWindow={setWin}
+                  onWindow={onSliceWindow}
                   labelOpacity={labelOpacity}
                   dragMode={dragMode}
                   dark={dark}
                   zoomSeq={zoomSeq}
                   focusPointLps={findingFocus}
                   onStatus={setSliceStatus}
+                  ct={volumeIsCT}
                 />
               </Suspense>
             )}
-            {sliceMode === 'oblique' && (fullVolume || volume) && bounds && manifest && (
+            {sliceMode === 'oblique' && (fullVolume || volume) && bounds && modelOk && (
               <Suspense fallback={null}>
                 <ObliqueView volume={(fullVolume || volume)!} lpsToGltf={manifest.lps_to_gltf} bounds={bounds} state={oblique} window={win} onWindow={setWin} orientEl={orientRef2} />
               </Suspense>
@@ -917,7 +1000,7 @@ export default function App() {
             {sliceStatus.loading && sliceMode !== 'oblique' && (
               <div className="loading" role="status">
                 <span className="spinner" aria-hidden="true" />
-                {COPY.loadingSlices}
+                {volumeIsCT ? COPY.loadingSlices : COPY.loadingSlicesScan}
               </div>
             )}
             {sliceStatus.error && (
@@ -932,7 +1015,11 @@ export default function App() {
 
       <footer className="notice">
         <p>
-          {LABEL_STATUS === 'research' ? (
+          {!volumeIsCT ? (
+            <>
+              <strong>{COPY.ruoShort}.</strong> {COPY.noticeVolumeOnly}
+            </>
+          ) : LABEL_STATUS === 'research' ? (
             <>
               <strong>{COPY.ruoShort}.</strong> {COPY.notice}
             </>
@@ -946,7 +1033,7 @@ export default function App() {
         </p>
       </footer>
 
-      {showDownloads && manifest && (
+      {showDownloads && modelOk && (
         <Downloads manifest={manifest} structures={structures} base={base} approved={approved} onClose={() => setShowDownloads(false)} />
       )}
       {reviewOpen && record && !reference && (

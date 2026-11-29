@@ -117,6 +117,22 @@ export const COPY = {
   modelArrived: '3D bone model ready. Open the 3D model tab to see it.',
   modelPendingSidebar: 'Structures appear here when the 3D model is ready.',
 
+  // volume-only results (MR and other non-CT scans): no segmentation, no 3D model, no HU
+  noModel: 'No 3D model for this scan type',
+  noModelNote: '3D models are built from CT scans only. This scan is shown as a 3D volume and as slices.',
+  noModelSidebar: 'This scan type is shown as images only. Nothing has been identified or labelled.',
+  tabSlicesScan: 'Slices',
+  loadingSlicesScan: 'Loading slices…',
+  slicesCanvasLabel: 'Scan slices. Drag to change brightness and contrast; scroll to move through slices.',
+  slicesCanvasLabelCT: 'CT slices. Drag to change brightness and contrast; scroll to move through slices.',
+  slicesLoadError: (ct: boolean, msg: string) => `Could not load the ${ct ? 'CT ' : ''}slices: ${msg}`,
+  windowAuto: 'Scan default',
+  volumeSourceNoteSignal: 'Brightness shows the scanner signal only, not tissue density. Nothing has been identified or labelled in this view.',
+  scanWarnings: 'Notices about this scan',
+  noticeVolumeOnly:
+    'Not for diagnosis, treatment or surgical planning. The scan is shown as recorded; nothing has been identified or labelled.',
+  processingVolumeOnly: 'No segmentation or 3D model was made for this scan type.',
+
   // labelling (build-time, see lib/build.ts)
   label: {
     research: 'Research use only. Not for clinical use.',

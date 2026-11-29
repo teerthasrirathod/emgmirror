@@ -106,8 +106,18 @@ export interface Manifest {
   axes: string
   lps_to_gltf: number[][]
   structures: StructureEntry[]
-  combined: { web: string; print?: string }
-  volumes?: { ct?: string; labels?: string; ct_preview?: string; labels_preview?: string; model_input?: string; labels_model_grid?: string; ct_render?: string }
+  /** Absent on volume-only results (`kind: "volume_only"`, e.g. MR), which have no 3D model. */
+  combined?: { web: string; print?: string }
+  volumes?: { ct?: string; labels?: string; ct_preview?: string; labels_preview?: string; model_input?: string; labels_model_grid?: string; ct_render?: string; image?: string }
+  /** 'volume_only' for results shown as a volume without segmentation or meshes (MR). */
+  kind?: string
+  /** MR series classification: a bare value or the classifier record `{classification, rule, measured, ...}`. */
+  classification?: MrClassification | { classification?: MrClassification } | null
+  /** Data-driven display window for non-HU images. */
+  display_window_hints?: DisplayWindowHints | null
+  intensity_units?: string | null
+  /** Plain-language notices to show next to the images (e.g. "Limited 3D: this series is not volumetric"). */
+  warnings?: string[]
   /** 'complete' on upload results written after meshing; absent on older results. */
   stage?: 'complete'
   /** Imaging modality of `volumes.ct`; absent means CT. */
@@ -120,6 +130,16 @@ export interface Manifest {
   processing?: ProcessingSummary
   /** Optional region-aware finding analysis sidecar; independent of segmentation. */
   analysis?: AnalysisReference
+}
+
+export type MrClassification = 'volumetric' | '2d_multislice'
+
+export interface DisplayWindowHints {
+  method?: string
+  low?: number
+  high?: number
+  centre?: number
+  width?: number
 }
 
 /**
@@ -255,6 +275,48 @@ export async function loadJob(job: string): Promise<JobStatus | null> {
 /** True when HU windows apply (CT); results without a modality are CT. */
 export function isCT(modality: string | undefined): boolean {
   return !modality || modality.toUpperCase() === 'CT'
+}
+
+/** True when the result has a 3D model to show. */
+export function hasModel(m: Manifest | null): m is Manifest & { combined: { web: string; print?: string } } {
+  return !!m && m.kind !== 'volume_only' && typeof m.combined?.web === 'string' && !!m.combined.web
+}
+
+/** What the viewer needs to know about the scan, from the final manifest or, before it, the preview. */
+export interface ScanInfo {
+  ct: boolean
+  /** final result without a 3D model */
+  volumeOnly: boolean
+  classification: MrClassification | null
+  /** initial contrast as low/high display values (non-HU images only) */
+  range: { low: number; high: number } | null
+  warnings: string[]
+}
+
+function classificationOf(v: unknown): MrClassification | null {
+  const c = v && typeof v === 'object' ? (v as { classification?: unknown }).classification : v
+  return c === 'volumetric' || c === '2d_multislice' ? c : null
+}
+
+/** Display range from window hints: centre/width when given, otherwise low/high. */
+export function hintRange(h: DisplayWindowHints | null | undefined): { low: number; high: number } | null {
+  if (!h || typeof h !== 'object') return null
+  const ok = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n)
+  if (ok(h.centre) && ok(h.width) && h.width > 0) return { low: h.centre - h.width / 2, high: h.centre + h.width / 2 }
+  if (ok(h.low) && ok(h.high) && h.high > h.low) return { low: h.low, high: h.high }
+  return null
+}
+
+export function scanInfo(m: Manifest | null, p: Preview | null): ScanInfo {
+  const intake = (m?.intake ?? p?.intake ?? null) as Record<string, unknown> | null
+  const ct = isCT(m?.modality ?? p?.modality)
+  return {
+    ct,
+    volumeOnly: !!m && !hasModel(m),
+    classification: classificationOf(m?.classification ?? intake?.mr_classification),
+    range: ct ? null : hintRange((m?.display_window_hints ?? intake?.display_window_hints) as DisplayWindowHints | undefined),
+    warnings: (m?.warnings ?? []).filter((w): w is string => typeof w === 'string' && !!w.trim()),
+  }
 }
 
 export async function loadAnalysis(base: string, file: string): Promise<AnalysisResult> {

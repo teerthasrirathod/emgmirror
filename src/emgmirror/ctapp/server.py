@@ -169,7 +169,7 @@ def _write_preview(job: str, d: Path, ct: Path, t0: float, modality: str = "CT")
             "grid": _grid(reader),
             "render_volume": render,
             "intake": json.loads(intake_file.read_text(encoding="utf-8")) if intake_file.exists() else None,
-            "study": {"study_date": None, "series_description": "Uploaded CT", "study_hash": job[:12]},
+            "study": {"study_date": None, "series_description": f"Uploaded {modality}", "study_hash": job[:12]},
         }
         _write_json(res / PREVIEW_FILE, doc)
         seconds = round(time.time() - t0, 1)

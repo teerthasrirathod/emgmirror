@@ -1,14 +1,25 @@
 import type { ProcessingSummary } from '../lib/manifest'
+import { COPY } from './copy'
 
 interface Props {
   report?: ProcessingSummary
+  /** volume-only result (no segmentation or meshing): a short note instead of the model report */
+  volumeOnly?: boolean
 }
 
 function label(value: string): string {
   return value.replace(/^totalsegmentator:/, '').replace(/^moose:/, 'MOOSE ').replace(/_/g, ' ')
 }
 
-export default function ProcessingReport({ report }: Props) {
+export default function ProcessingReport({ report, volumeOnly }: Props) {
+  if (volumeOnly) {
+    return (
+      <section className="processing-report" aria-labelledby="processing-report-title">
+        <h2 id="processing-report-title">Processing report</h2>
+        <p className="processing-note">{COPY.processingVolumeOnly}</p>
+      </section>
+    )
+  }
   if (!report) return null
 
   const regions = Object.entries(report.detected_regions ?? {})
