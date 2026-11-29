@@ -21,12 +21,14 @@ export default function Downloads({ manifest, structures, base, approved, onClos
       <p className={approved ? 'ok-text' : 'warn-text'}>{approved ? COPY.dlApproved : COPY.dlNotApproved}</p>
       <h3>{COPY.dlWhole}</h3>
       <ul className="dl-whole">
-        <li>
-          <a href={join(base, manifest.combined.web)} download>
-            {COPY.dlWeb}
-          </a>
-        </li>
-        {manifest.combined.print && (
+        {manifest.combined?.web && (
+          <li>
+            <a href={join(base, manifest.combined.web)} download>
+              {COPY.dlWeb}
+            </a>
+          </li>
+        )}
+        {manifest.combined?.print && (
           <li>
             <a href={join(base, manifest.combined.print)} download>
               {COPY.dlPrint}

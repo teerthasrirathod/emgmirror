@@ -11,6 +11,7 @@ type Phase =
 const STEP_LABEL: Record<string, string> = {
   received: 'Waiting in line',
   reading: 'Reading the scan',
+  preview_ready: 'Opening the 3D volume',
   segmenting: 'Finding bones, organs and vessels',
   'building 3D': 'Building the 3D model',
   done: 'Done',
@@ -18,6 +19,13 @@ const STEP_LABEL: Record<string, string> = {
 const ORDER = ['reading', 'segmenting', 'building 3D']
 
 const PART = 16 * 1024 * 1024 // the host accepts at most 32 MB per request
+
+/** Volume formats that carry no modality: the user says whether it is CT or MRI. DICOM reports its own. */
+const VOLUME_FILE = /\.(nii|nii\.gz|nrrd|nhdr|mha|mhd|hdr|img)$/i
+export type UploadModality = 'CT' | 'MR'
+export function needsModality(files: File[]): boolean {
+  return files.some((f) => VOLUME_FILE.test(f.name)) && !files.some((f) => /\.(dcm|zip)$/i.test(f.name))
+}
 
 async function api(method: string, url: string, body?: Blob): Promise<any> {
   let last: unknown
@@ -37,8 +45,10 @@ async function api(method: string, url: string, body?: Blob): Promise<any> {
 }
 
 /** Upload in 16 MB parts, then start processing. Returns the job id. */
-async function upload(blob: Blob, name: string, onPct: (p: number) => void): Promise<string> {
-  const { job } = await api('POST', `/api/jobs?name=${encodeURIComponent(name)}`)
+async function upload(blob: Blob, name: string, onPct: (p: number) => void, modality?: UploadModality): Promise<string> {
+  const q = new URLSearchParams({ name })
+  if (modality) q.set('modality', modality)
+  const { job } = await api('POST', `/api/jobs?${q}`)
   const parts = Math.max(1, Math.ceil(blob.size / PART))
   for (let n = 0; n < parts; n++) {
     try {
@@ -70,6 +80,7 @@ export default function UploadHome() {
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [drag, setDrag] = useState(false)
   const [agreed, setAgreed] = useState(false)
+  const [modality, setModality] = useState<UploadModality>('CT')
   const fileRef = useRef<HTMLInputElement>(null)
   const folderRef = useRef<HTMLInputElement>(null)
   const [, tick] = useState(0)
@@ -78,7 +89,8 @@ export default function UploadHome() {
     document.documentElement.dataset.theme = 'dark'
   }, [])
 
-  // poll the job until the 3D model is ready, then open the viewer
+  // poll the job until the scan can be viewed (the 3D volume, right after reading), then open the viewer;
+  // the viewer keeps following the job and adds the 3D model when it is ready
   useEffect(() => {
     if (phase.kind !== 'processing') return
     let stop = false
@@ -89,7 +101,7 @@ export default function UploadHome() {
         if (!r.ok) throw new Error('This job is no longer available.')
         const s = await r.json()
         if (stop) return
-        if (s.state === 'done') location.href = `/?result=${encodeURIComponent(`/results/${phase.job}/`)}`
+        if (s.state === 'done' || s.preview?.ready) location.href = `/?result=${encodeURIComponent(`/results/${phase.job}/`)}&job=${phase.job}`
         else if (s.state === 'failed') setPhase({ kind: 'failed', message: s.error || 'Processing failed.' })
         else if (s.step !== phase.step) setPhase({ ...phase, step: s.step })
       } catch (e) {
@@ -120,7 +132,7 @@ export default function UploadHome() {
         name = 'scan.zip'
       }
       setPhase({ kind: 'uploading', pct: 0 })
-      const job = await upload(blob, name, (pct) => setPhase({ kind: 'uploading', pct }))
+      const job = await upload(blob, name, (pct) => setPhase({ kind: 'uploading', pct }), needsModality(files) ? modality : undefined)
       setPhase({ kind: 'processing', job, step: 'received', since: Date.now() })
     } catch (e) {
       setPhase({ kind: 'failed', message: (e as Error).message })
@@ -176,6 +188,18 @@ export default function UploadHome() {
               />
               <input ref={fileRef} type="file" hidden multiple accept=".zip,.nii,.gz,.nrrd,.nhdr,.mha,.mhd,.hdr,.img,.raw,.zraw" onChange={(e) => void start(Array.from(e.target.files ?? []), false)} />
             </div>
+            <fieldset className="upload-modality">
+              <legend>NIfTI, NRRD or MetaImage scan type:</legend>
+              <label>
+                <input type="radio" name="modality" value="CT" checked={modality === 'CT'} onChange={() => setModality('CT')} />
+                CT
+              </label>
+              <label>
+                <input type="radio" name="modality" value="MR" checked={modality === 'MR'} onChange={() => setModality('MR')} />
+                MRI
+              </label>
+              <span className="home-try">DICOM scans are detected automatically. MRI is shown as images only, without a 3D model.</span>
+            </fieldset>
             <label className="consent">
               <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
               <span>

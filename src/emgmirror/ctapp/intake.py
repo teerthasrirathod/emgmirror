@@ -277,8 +277,9 @@ def _handler_dicom_series(
 ) -> dict:
     """Process a ZIP containing a DICOM series."""
     from emgmirror.ct import dicom
+    from emgmirror.ctapp.modality import select_dicom_series
     dicom_series = dicom.scan_series(package_root)
-    selected, _reason = dicom.choose_primary(dicom_series)
+    selected, modality, mr_reason = select_dicom_series(dicom_series)
     resource_estimate = _check_volume_size(
         (int(selected.cols), int(selected.rows), int(selected.n_slices)), "The selected DICOM series"
     )
@@ -291,12 +292,17 @@ def _handler_dicom_series(
         "adapter": "dicom-series",
         "source_format": "DICOM in ZIP",
         "selected_series_number": int(selected.number),
+        "modality": modality,
+        "modality_source": "DICOM Modality tag of the selected series",
         "selection_reason": (
             "Selected by the existing primary‑series policy: finest volumetric CT voxel volume; "
             "ties prefer a sharp/bone kernel, then the series with the most slices."
-        ),
+        ) if modality == "CT" else mr_reason,
         "available_series": alternatives,
-        "intensity_units": "HU from DICOM rescale slope/intercept",
+        "intensity_units": (
+            "HU from DICOM rescale slope/intercept" if modality == "CT"
+            else "MR signal intensity (arbitrary scanner units; not HU)"
+        ),
         "dimensions_xyz": tuple(int(v) for v in image.GetSize()),
         "spacing_mm_xyz": tuple(float(v) for v in image.GetSpacing()),
         "origin_mm": tuple(float(v) for v in image.GetOrigin()),
@@ -326,13 +332,21 @@ register_adapter("dicom-series", _matcher_dicom_series, _handler_dicom_series)
 # normalize_upload – core entry point
 # ---------------------------------------------------------------------------
 
-def normalize_upload(upload: Path, job_dir: Path, output: Path, max_expanded_bytes: int) -> dict:
+def normalize_upload(
+    upload: Path, job_dir: Path, output: Path, max_expanded_bytes: int, modality_hint: str | None = None
+) -> dict:
     """Resolve an upload and write a canonical NIfTI volume.
 
     The function extracts ZIP archives when needed, then iterates the registered
     adapters to find one whose ``matcher`` returns ``True``. The selected adapter's
     ``handler`` performs the conversion and returns the metadata dictionary.
+
+    ``modality_hint`` applies to volume files (NIfTI/NRRD/MHA), which carry no modality; it
+    defaults to CT. DICOM uploads use the Modality tag of the selected series instead.
     """
+    from emgmirror.ctapp import modality as modality_mod
+
+    hint = modality_mod.normalize_modality(modality_hint, default=None)
     suffix = upload_suffix(upload.name)
     if suffix is None:
         raise ValueError(
@@ -347,10 +361,21 @@ def normalize_upload(upload: Path, job_dir: Path, output: Path, max_expanded_byt
 
     for name, entry in _ADAPTER_REGISTRY.items():
         if entry["matcher"](upload, extracted, package_root):
+            if name != "dicom-series" and hint in modality_mod.XRAY_MODALITIES:
+                raise ValueError(modality_mod.XRAY_MESSAGE)
             info = entry["handler"](upload, extracted, package_root, job_dir, output, max_expanded_bytes)
             break
     else:
         raise ValueError("No suitable intake adapter found for the uploaded data.")
+
+    if "modality" in info:  # read from the data (DICOM); a hint does not override it
+        if hint and hint != info["modality"]:
+            info["modality_hint_ignored"] = hint
+        modality = info["modality"]
+    else:
+        modality = hint or modality_mod.DEFAULT_MODALITY
+        info["modality_source"] = "client hint" if hint else "default (no modality in volume files)"
+    modality_mod.annotate_intake(info, modality, output)
 
     (job_dir / "intake.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
     return info
