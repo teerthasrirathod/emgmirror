@@ -107,7 +107,11 @@ export interface Manifest {
   lps_to_gltf: number[][]
   structures: StructureEntry[]
   combined: { web: string; print?: string }
-  volumes?: { ct?: string; labels?: string; ct_preview?: string; labels_preview?: string; model_input?: string; labels_model_grid?: string }
+  volumes?: { ct?: string; labels?: string; ct_preview?: string; labels_preview?: string; model_input?: string; labels_model_grid?: string; ct_render?: string }
+  /** 'complete' on upload results written after meshing; absent on older results. */
+  stage?: 'complete'
+  /** Imaging modality of `volumes.ct`; absent means CT. */
+  modality?: string
   source?: Record<string, string>
   study?: StudyInfo
   /** Intake adapter and source-to-canonical geometry record, when produced by upload processing. */
@@ -116,6 +120,30 @@ export interface Manifest {
   processing?: ProcessingSummary
   /** Optional region-aware finding analysis sidecar; independent of segmentation. */
   analysis?: AnalysisReference
+}
+
+/**
+ * Preview written by the upload app right after intake (`preview.json`), before segmentation and
+ * meshing. It has a volume but no structures or meshes.
+ */
+export interface Preview {
+  version: 1
+  stage: 'preview'
+  modality?: string
+  /** `ct_render` is a display-only, block-averaged copy (at most 256 voxels per axis) for the 3D volume render. */
+  volumes: { ct: string; ct_render?: string }
+  grid?: Record<string, unknown>
+  render_volume?: Record<string, unknown>
+  intake?: Record<string, unknown> | null
+  study?: StudyInfo
+}
+
+/** `GET /api/jobs/{job}` as the viewer uses it. */
+export interface JobStatus {
+  state: 'uploading' | 'queued' | 'running' | 'done' | 'failed'
+  step: string
+  error?: string
+  preview?: { ready: boolean; file: string; url: string; seconds?: number }
 }
 
 /** One structure as the viewer uses it. */
@@ -202,6 +230,31 @@ export async function loadManifest(base: string): Promise<Manifest> {
   const m = (await r.json()) as Manifest
   if (m.version !== 1) throw new Error(`This result uses format version ${m.version}; this viewer reads version 1.`)
   return m
+}
+
+export async function loadPreview(base: string): Promise<Preview> {
+  const r = await fetch(join(base, 'preview.json'))
+  if (!r.ok) throw new Error(`Could not read the result (preview.json: HTTP ${r.status}).`)
+  const p = (await r.json()) as Preview
+  if (p.version !== 1 || p.stage !== 'preview' || typeof p.volumes?.ct !== 'string') throw new Error('The preview does not match the supported format.')
+  return p
+}
+
+/** Job ids are 24 lowercase hex characters (see ctapp.server). */
+export function validJob(job: string | null): string | null {
+  return job && /^[0-9a-f]{24}$/.test(job) ? job : null
+}
+
+export async function loadJob(job: string): Promise<JobStatus | null> {
+  const r = await fetch(`/api/jobs/${job}`, { cache: 'no-store' })
+  if (r.status === 404) return null
+  if (!r.ok) throw new Error(`HTTP ${r.status}`)
+  return (await r.json()) as JobStatus
+}
+
+/** True when HU windows apply (CT); results without a modality are CT. */
+export function isCT(modality: string | undefined): boolean {
+  return !modality || modality.toUpperCase() === 'CT'
 }
 
 export async function loadAnalysis(base: string, file: string): Promise<AnalysisResult> {

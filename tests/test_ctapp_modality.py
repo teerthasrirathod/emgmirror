@@ -243,7 +243,8 @@ def test_server_ct_still_runs_segmentation_and_meshing(jobs, monkeypatch):
     assert len(calls) == 2 and "emgmirror.ctseg" in calls[0]
     m = json.loads((d / "result" / "manifest.json").read_text())
     assert m["combined"] == {"web": "model.glb"} and m["volumes"]["ct"] == "ct.nii.gz"
-    assert m["intake"]["modality"] == "CT" and "modality" not in m
+    # ANN-55 adds a top-level modality to every final manifest (CT and MR alike).
+    assert m["intake"]["modality"] == "CT" and m["modality"] == "CT"
 
 
 def test_api_modality_hint(jobs):

@@ -1,12 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
-import { join, loadAnalysis, loadManifest, normalise, type AnalysisResult, type Manifest, type Structure } from './lib/manifest'
+import { isCT, join, loadAnalysis, loadJob, loadManifest, loadPreview, normalise, validJob, type AnalysisResult, type JobStatus, type Manifest, type Preview, type Structure } from './lib/manifest'
 import { loadVolume, type VolumeResult } from './lib/volume'
-import { preset, WINDOW_PRESETS, type WindowState } from './lib/windows'
+import { preset, VOLUME_PRESETS, WINDOW_PRESETS, type VolumePresetName, type WindowState } from './lib/windows'
 import { DEFAULT_CLIP, type ClipState } from './model/clip'
 import type { StructureState, ViewPreset } from './model/ModelView'
 import type { SliceLayout } from './slices/SliceView'
 import type { ObliqueState } from './slices/ObliqueView'
+import type { VolumeClip } from './volume/VolumeView'
 import StructureList from './ui/StructureList'
 import Downloads from './ui/Downloads'
 import { FileLinks, StructureFacts } from './ui/Facts'
@@ -25,8 +26,9 @@ import OrientationMarkers from './ui/OrientationMarkers'
 const ModelView = lazy(() => import('./model/ModelView'))
 const SliceView = lazy(() => import('./slices/SliceView'))
 const ObliqueView = lazy(() => import('./slices/ObliqueView'))
+const VolumeView = lazy(() => import('./volume/VolumeView'))
 
-type Tab = 'model' | 'slices'
+type Tab = 'model' | 'volume' | 'slices'
 type SliceMode = SliceLayout | 'oblique'
 
 function useMedia(q: string): boolean {
@@ -52,6 +54,17 @@ const PRESETS: { name: ViewPreset; label: string; short: string }[] = [
 export default function App() {
   const base = useMemo(() => new URLSearchParams(location.search).get('result') || 'sample/', [])
   const [manifest, setManifest] = useState<Manifest | null>(null)
+  // upload results: the job id (when opened from the upload page) and the preview shown until the 3D model is built
+  const job = useMemo(() => validJob(new URLSearchParams(location.search).get('job')), [])
+  const [jobStatus, setJobStatus] = useState<JobStatus | null>(null)
+  const [preview, setPreview] = useState<Preview | null>(null)
+  const manifestLoading = useRef(false)
+  const [volumeOpened, setVolumeOpened] = useState(false)
+  const [volPreset, setVolPreset] = useState<VolumePresetName>('bone')
+  const [volClip, setVolClip] = useState<VolumeClip>({ on: false, depth: 0, azimuth: 180, elevation: 0 })
+  const [volView, setVolView] = useState<{ name: ViewPreset; seq: number }>({ name: 'anterior', seq: 0 })
+  const [volZoom, setVolZoom] = useState({ factor: 1, seq: 0 })
+  const [volStatus, setVolStatus] = useState<{ loading: boolean; error?: string }>({ loading: false })
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null)
   const [analysisError, setAnalysisError] = useState<string | null>(null)
   const [structures, setStructures] = useState<Structure[]>([])
@@ -128,25 +141,82 @@ export default function App() {
     document.documentElement.dataset.theme = dark || reference ? 'dark' : 'light'
   }, [dark, reference])
 
-  // manifest first, then the model; the CT preview loads in a worker alongside
+  const applyManifest = useCallback(
+    (m: Manifest) => {
+      setManifest(m)
+      setAnalysis(null)
+      setAnalysisError(null)
+      if (m.analysis?.file) {
+        void loadAnalysis(base, m.analysis.file).then(setAnalysis).catch((e) => setAnalysisError(String(e?.message ?? e)))
+      }
+      const s = normalise(m)
+      setStructures(s)
+      // the body surface (skin and fat) starts hidden so the anatomy inside is visible; one click shows it
+      setStates(s.map((x) => ({ visible: !/^(body_|skin|subcutaneous_fat|torso_fat)/.test(x.id), opacity: defaultOpacity(x.material, x.id) })))
+    },
+    [base],
+  )
+
+  // manifest first, then the model; the CT preview loads in a worker alongside. An upload that is still
+  // being segmented has only preview.json: open that in the 3D volume view and wait for the model.
   useEffect(() => {
     performance.mark('ctv-start')
-    loadManifest(base)
-      .then((m) => {
-        setManifest(m)
-        setAnalysis(null)
-        setAnalysisError(null)
-        if (m.analysis?.file) {
-          void loadAnalysis(base, m.analysis.file).then(setAnalysis).catch((e) => setAnalysisError(String(e?.message ?? e)))
+    let live = true
+    ;(async () => {
+      let st: JobStatus | null = null
+      if (job) {
+        st = await loadJob(job).catch(() => null)
+        if (live) setJobStatus(st)
+      }
+      let manifestError: unknown = null
+      // while a job runs, result/manifest.json may be the mesher's unfinished file: wait for "done"
+      if (!st || st.state === 'done') {
+        try {
+          const m = await loadManifest(base)
+          if (live) applyManifest(m)
+          return
+        } catch (e) {
+          manifestError = e
         }
-        const s = normalise(m)
-        setStructures(s)
-        // the body surface (skin and fat) starts hidden so the anatomy inside is visible; one click shows it
-        setStates(s.map((x) => ({ visible: !/^(body_|skin|subcutaneous_fat|torso_fat)/.test(x.id), opacity: defaultOpacity(x.material, x.id) })))
-      })
-      .catch((e) => setError(String(e?.message ?? e)))
+      }
+      try {
+        const p = await loadPreview(base)
+        if (!live) return
+        setPreview(p)
+        setTab('volume')
+        setVolumeOpened(true)
+      } catch (e) {
+        const err = (manifestError ?? e) as Error
+        if (live) setError(String(err?.message ?? err))
+      }
+    })()
+    return () => {
+      live = false
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [base])
+
+  // follow the job until the 3D model is ready (or failed), then add it without reloading the page
+  useEffect(() => {
+    if (!job || manifest || !preview || jobStatus?.state === 'failed') return
+    if (jobStatus?.state === 'done') {
+      if (manifestLoading.current) return
+      manifestLoading.current = true
+      loadManifest(base)
+        .then((m) => {
+          applyManifest(m)
+          setAnnounce(COPY.modelArrived)
+        })
+        .catch((e) => setError(String(e?.message ?? e)))
+      return
+    }
+    const t = setInterval(() => {
+      loadJob(job)
+        .then((st) => st && setJobStatus(st))
+        .catch(() => undefined)
+    }, 5000)
+    return () => clearInterval(t)
+  }, [job, manifest, preview, jobStatus, base, applyManifest])
 
   useEffect(() => {
     void registerSW()
@@ -214,6 +284,14 @@ export default function App() {
     setLoadInfo({ ms: total, triangles: info.triangles })
     ;(window as unknown as { __ctv: unknown }).__ctv = { modelReadyMs: total, triangles: info.triangles }
     setAnnounce(COPY.modelLoaded)
+  }, [])
+
+  const onVolumeStatus = useCallback((s: { loading: boolean; error?: string; ms?: number }) => {
+    setVolStatus(s)
+    if (s.ms !== undefined) {
+      // first rendered volume frame, in ms since the page started loading (tests and reports read this)
+      ;(window as unknown as { __ctvVolume: unknown }).__ctvVolume = { readyMs: performance.now(), loadMs: s.ms }
+    }
   }, [])
 
   const onPick = useCallback(
@@ -321,7 +399,13 @@ export default function App() {
   const visibleList = useMemo(() => effStates.map((s) => s.visible), [effStates])
   const hovered = hover.index >= 0 ? structures[hover.index] : null
   const sel = selected >= 0 ? structures[selected] : null
-  const ctUrl = manifest ? join(base, manifest.volumes?.ct_preview ?? manifest.volumes?.ct ?? 'ct.nii.gz') : ''
+  const ctUrl = manifest ? join(base, manifest.volumes?.ct_preview ?? manifest.volumes?.ct ?? 'ct.nii.gz') : preview ? join(base, preview.volumes.ct) : ''
+  // the 3D volume prefers the display-only block-averaged copy: a fraction of the download and GPU memory
+  const renderVols: { ct?: string; ct_render?: string; ct_preview?: string } | null = manifest ? (manifest.volumes ?? {}) : (preview?.volumes ?? null)
+  const renderUrl = renderVols ? join(base, renderVols.ct_render ?? renderVols.ct_preview ?? renderVols.ct ?? 'ct.nii.gz') : ''
+  const volumeIsCT = isCT(manifest?.modality ?? preview?.modality)
+  const fromUpload = !!job || base.startsWith('/results/')
+  const modelFailed = !manifest && jobStatus?.state === 'failed'
   const labelsUrl = manifest ? join(base, manifest.volumes?.labels_preview ?? manifest.volumes?.labels ?? 'labels.nii.gz') : null
 
   // the simple build has no theme toggle (the viewer follows the system theme)
@@ -350,7 +434,7 @@ export default function App() {
         {COPY.skip}
       </a>
       <StatusBar
-        study={manifest?.study ?? null}
+        study={manifest?.study ?? preview?.study ?? null}
         versionHash={version?.versionHash ?? null}
         approval={record?.approval ?? null}
         approved={approved}
@@ -376,6 +460,17 @@ export default function App() {
             }}
           >
             {COPY.tabSlices}
+          </button>
+          <button
+            role="tab"
+            aria-selected={tab === 'volume'}
+            aria-controls="main"
+            onClick={() => {
+              setTab('volume')
+              setVolumeOpened(true)
+            }}
+          >
+            {COPY.tabVolume}
           </button>
         </nav>
         <div className="top-actions">
@@ -404,6 +499,11 @@ export default function App() {
 
       <aside id="sidebar" className="sidebar" aria-label={COPY.structures}>
         <ProcessingReport report={manifest?.processing} />
+        {!manifest && preview && (
+          <p className="source-note" role="note">
+            {modelFailed ? COPY.modelFailed : COPY.modelPendingSidebar}
+          </p>
+        )}
         {manifest?.source?.segmentation_kind && (
           <p className="source-note" role="note">
             {manifest.source.segmentation_kind}
@@ -457,51 +557,53 @@ export default function App() {
         )}
 
         <section className={`view model-view ${tab === 'model' ? '' : 'hidden'}`} aria-label={COPY.tabModel}>
-          <div className="toolbar" role="toolbar" aria-label={COPY.viewToolbar}>
-            <div className="group" role="group" aria-label={COPY.cameraLabel}>
-              {PRESETS.map((p) => (
+          {manifest && (
+            <div className="toolbar" role="toolbar" aria-label={COPY.viewToolbar}>
+              <div className="group" role="group" aria-label={COPY.cameraLabel}>
+                {PRESETS.map((p) => (
+                  <button
+                    key={p.name}
+                    onClick={() => setViewPreset((v) => ({ name: p.name, seq: v.seq + 1 }))}
+                    title={COPY.presetTitle(p.label)}
+                    aria-label={COPY.presetTitle(p.label)}
+                    aria-pressed={viewPreset.name === p.name && viewPreset.seq > 0}
+                  >
+                    <span className="long">{p.label}</span>
+                    <span className="short" aria-hidden="true">
+                      {p.short}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <div className="group" role="group" aria-label={COPY.cutLabel}>
+                <span className="group-label">{COPY.cutLabel}</span>
+                {(['off', 'plane', 'box'] as const).map((m) => (
+                  <button key={m} aria-pressed={clip.mode === m} onClick={() => setClip((c) => ({ ...c, mode: m }))}>
+                    {COPY.cutMode[m]}
+                  </button>
+                ))}
+              </div>
+              <div className="group" role="group" aria-label="Measure">
                 <button
-                  key={p.name}
-                  onClick={() => setViewPreset((v) => ({ name: p.name, seq: v.seq + 1 }))}
-                  title={COPY.presetTitle(p.label)}
-                  aria-label={COPY.presetTitle(p.label)}
-                  aria-pressed={viewPreset.name === p.name && viewPreset.seq > 0}
+                  aria-pressed={measuring}
+                  title="Measure a straight-line distance: click two points on the model"
+                  onClick={() => {
+                    setMeasuring((m) => !m)
+                    setMeasurePts([])
+                  }}
                 >
-                  <span className="long">{p.label}</span>
-                  <span className="short" aria-hidden="true">
-                    {p.short}
+                  Measure
+                </button>
+                {measuring && (
+                  <span className="hint" role="status">
+                    {measurePts.length === 0 ? 'Click the first point' : measurePts.length === 1 ? 'Click the second point' : 'Click again to start a new measurement'}
                   </span>
-                </button>
-              ))}
+                )}
+              </div>
             </div>
-            <div className="group" role="group" aria-label={COPY.cutLabel}>
-              <span className="group-label">{COPY.cutLabel}</span>
-              {(['off', 'plane', 'box'] as const).map((m) => (
-                <button key={m} aria-pressed={clip.mode === m} onClick={() => setClip((c) => ({ ...c, mode: m }))}>
-                  {COPY.cutMode[m]}
-                </button>
-              ))}
-            </div>
-            <div className="group" role="group" aria-label="Measure">
-              <button
-                aria-pressed={measuring}
-                title="Measure a straight-line distance: click two points on the model"
-                onClick={() => {
-                  setMeasuring((m) => !m)
-                  setMeasurePts([])
-                }}
-              >
-                Measure
-              </button>
-              {measuring && (
-                <span className="hint" role="status">
-                  {measurePts.length === 0 ? 'Click the first point' : measurePts.length === 1 ? 'Click the second point' : 'Click again to start a new measurement'}
-                </span>
-              )}
-            </div>
-          </div>
+          )}
 
-          {clip.mode !== 'off' && (
+          {manifest && clip.mode !== 'off' && (
             <div className="cut-panel" role="group" aria-label={COPY.cutSettings}>
               {clip.mode === 'plane' && (
                 <>
@@ -576,10 +678,35 @@ export default function App() {
                 {`Distance ${(measurePts[0].distanceTo(measurePts[1]) * 1000).toFixed(1)} millimetres`}
               </p>
             )}
-            {!modelReady && !error && (
+            {manifest && !modelReady && !error && (
               <div className="loading" role="status">
                 <span className="spinner" aria-hidden="true" />
                 {COPY.loadingModel}
+              </div>
+            )}
+            {!manifest && preview && (
+              <div className={`model-pending ${modelFailed ? 'failed' : ''}`} role="status" aria-live="polite" data-testid="model-pending">
+                {!modelFailed && <span className="spinner" aria-hidden="true" />}
+                <p className="mp-title">{modelFailed ? COPY.modelFailed : COPY.modelPending}</p>
+                {modelFailed ? (
+                  <p>
+                    {jobStatus?.error ? `${jobStatus.error} ` : ''}
+                    {COPY.modelFailedNote}
+                  </p>
+                ) : (
+                  <>
+                    {jobStatus?.step && COPY.modelPendingStep[jobStatus.step] && <p className="mp-step">{COPY.modelPendingStep[jobStatus.step]}</p>}
+                    <p>{COPY.modelPendingNote}</p>
+                  </>
+                )}
+                <button
+                  onClick={() => {
+                    setTab('volume')
+                    setVolumeOpened(true)
+                  }}
+                >
+                  {COPY.tabVolume}
+                </button>
               </div>
             )}
             {hovered && hover.index !== selected && !reference && (
@@ -621,11 +748,105 @@ export default function App() {
           </div>
         </section>
 
+        <section className={`view volume-view ${tab === 'volume' ? '' : 'hidden'}`} aria-label={COPY.tabVolume}>
+          <div className="toolbar" role="toolbar" aria-label={COPY.volumeToolbar}>
+            <div className="group" role="group" aria-label={COPY.cameraLabel}>
+              {PRESETS.map((p) => (
+                <button
+                  key={p.name}
+                  onClick={() => setVolView((v) => ({ name: p.name, seq: v.seq + 1 }))}
+                  title={COPY.presetTitle(p.label)}
+                  aria-label={COPY.presetTitle(p.label)}
+                  aria-pressed={volView.name === p.name && volView.seq > 0}
+                >
+                  <span className="long">{p.label}</span>
+                  <span className="short" aria-hidden="true">
+                    {p.short}
+                  </span>
+                </button>
+              ))}
+            </div>
+            {volumeIsCT && (
+              <div className="group" role="group" aria-label={COPY.volumeShow}>
+                <span className="group-label">{COPY.volumeShow}</span>
+                {VOLUME_PRESETS.map((p) => (
+                  <button key={p.name} aria-pressed={volPreset === p.name} onClick={() => setVolPreset(p.name)}>
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="group" role="group" aria-label={COPY.cutLabel}>
+              <span className="group-label">{COPY.cutLabel}</span>
+              {(['off', 'plane'] as const).map((m) => (
+                <button key={m} aria-pressed={volClip.on === (m === 'plane')} onClick={() => setVolClip((c) => ({ ...c, on: m === 'plane' }))}>
+                  {COPY.cutMode[m]}
+                </button>
+              ))}
+            </div>
+            <div className="group">
+              <button aria-label={COPY.zoomIn} title={COPY.zoomIn} onClick={() => setVolZoom((z) => ({ factor: 1.25, seq: z.seq + 1 }))}>
+                +
+              </button>
+              <button aria-label={COPY.zoomOut} title={COPY.zoomOut} onClick={() => setVolZoom((z) => ({ factor: 0.8, seq: z.seq + 1 }))}>
+                −
+              </button>
+              <button
+                onClick={() => {
+                  setVolZoom((z) => ({ factor: 0, seq: z.seq + 1 }))
+                  setVolView((v) => ({ name: 'anterior', seq: v.seq + 1 }))
+                }}
+              >
+                {COPY.reset}
+              </button>
+            </div>
+          </div>
+          {volClip.on && (
+            <div className="cut-panel" role="group" aria-label={COPY.cutSettings}>
+              <Range label={COPY.cutDepth} value={volClip.depth} min={-0.9} max={0.9} step={0.01} onChange={(v) => setVolClip((c) => ({ ...c, depth: v }))} fmt={(v) => `${Math.round(((v + 0.9) / 1.8) * 100)}%`} />
+              <Range label={COPY.cutAngle} value={volClip.azimuth} min={0} max={359} step={1} onChange={(v) => setVolClip((c) => ({ ...c, azimuth: v }))} fmt={(v) => `${v}°`} />
+              <Range label={COPY.cutTilt} value={volClip.elevation} min={-90} max={90} step={1} onChange={(v) => setVolClip((c) => ({ ...c, elevation: v }))} fmt={(v) => `${v}°`} />
+            </div>
+          )}
+          <div className="canvas-wrap slice-wrap" data-testid="volume-canvas" role="img" aria-label={COPY.volumeCanvasLabel}>
+            {volumeOpened && renderUrl && (
+              <Suspense fallback={null}>
+                <VolumeView
+                  url={renderUrl}
+                  ct={volumeIsCT}
+                  preset={volPreset}
+                  clip={volClip}
+                  view={volView}
+                  zoomSeq={volZoom}
+                  dark={dark}
+                  onStatus={onVolumeStatus}
+                />
+              </Suspense>
+            )}
+            <div className="volume-caption" role="note">
+              <strong>{fromUpload ? COPY.volumeSource : COPY.volumeSourceSample}</strong>
+              <span>{COPY.volumeSourceNote}</span>
+            </div>
+            {volStatus.loading && (
+              <div className="loading" role="status">
+                <span className="spinner" aria-hidden="true" />
+                {COPY.loadingVolume}
+              </div>
+            )}
+            {volStatus.error && (
+              <div className="error" role="alert">
+                {volStatus.error}
+              </div>
+            )}
+            <p className="slice-hint">{COPY.volumeHint}</p>
+          </div>
+        </section>
+
         <section className={`view slice-view ${tab === 'slices' ? '' : 'hidden'}`} aria-label={COPY.tabSlices}>
           <div className="toolbar" role="toolbar" aria-label={COPY.sliceToolbar}>
             <div className="group" role="group" aria-label={COPY.layoutLabel}>
               {(['axial', 'coronal', 'sagittal', 'multi', 'oblique', 'render'] as SliceMode[]).map((m) => (
-                <button key={m} aria-pressed={sliceMode === m} onClick={() => setSliceMode(m)}>
+                <button key={m} aria-pressed={sliceMode === m} onClick={() => setSliceMode(m)} disabled={m === 'oblique' && !manifest}>
                   {COPY.sliceMode[m]}
                 </button>
               ))}
@@ -649,7 +870,7 @@ export default function App() {
             </div>
             <div className="group">
               {windowSelect}
-              <Range label={COPY.labelOverlay} value={labelOpacity} min={0} max={1} step={0.05} onChange={setLabelOpacity} fmt={(v) => (v < 0.01 ? COPY.off : `${Math.round(v * 100)}%`)} />
+              {labelsUrl && <Range label={COPY.labelOverlay} value={labelOpacity} min={0} max={1} step={0.05} onChange={setLabelOpacity} fmt={(v) => (v < 0.01 ? COPY.off : `${Math.round(v * 100)}%`)} />}
             </div>
           </div>
           {sliceMode === 'oblique' && (
@@ -668,7 +889,7 @@ export default function App() {
             </div>
           )}
           <div className="canvas-wrap slice-wrap" data-testid="slice-canvas">
-            {slicesOpened && manifest && sliceMode !== 'oblique' && (
+            {slicesOpened && (manifest || preview) && sliceMode !== 'oblique' && (
               <Suspense fallback={null}>
                 <SliceView
                   ctUrl={ctUrl}

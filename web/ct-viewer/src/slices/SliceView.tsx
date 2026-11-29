@@ -45,6 +45,8 @@ export default function SliceView(p: SliceViewProps) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const nvRef = useRef<NiiVue | null>(null)
   const [ready, setReady] = useState(false)
+  /** label overlay URL loaded (or loading) as volume 1 */
+  const labelsRef = useRef<string | null>(null)
   const pRef = useRef(p)
   pRef.current = p
 
@@ -70,6 +72,7 @@ export default function SliceView(p: SliceViewProps) {
         const vols: { url: string; name: string; colormap?: string; calMin?: number; calMax?: number; opacity?: number }[] = [
           { url: p.ctUrl, name: 'ct.nii.gz', colormap: 'gray', calMin: p.window.centre - p.window.width / 2, calMax: p.window.centre + p.window.width / 2 },
         ]
+        labelsRef.current = p.labelsUrl
         if (p.labelsUrl) {
           nv.addColormap('structures', labelColormap(p.structures, p.visible))
           vols.push({ url: p.labelsUrl, name: 'labels.nii.gz', colormap: 'structures', opacity: p.labelOpacity, isLegendVisible: false } as never)
@@ -98,9 +101,32 @@ export default function SliceView(p: SliceViewProps) {
       cancelled = true
       nv.destroy()
       nvRef.current = null
+      labelsRef.current = null
+      setReady(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [p.ctUrl, p.labelsUrl])
+  }, [p.ctUrl])
+
+  // labels that arrive later (a preview result finishing segmentation) are added as an overlay, so the
+  // CT, slice position, zoom and contrast stay as they are
+  useEffect(() => {
+    const nv = nvRef.current
+    if (!nv || !ready || p.labelsUrl === labelsRef.current) return
+    const url = p.labelsUrl
+    labelsRef.current = url
+    ;(async () => {
+      try {
+        if (nv.volumes.length > 1) await nv.removeVolume(1)
+        if (!url) return
+        const cur = pRef.current
+        nv.addColormap('structures', labelColormap(cur.structures, cur.visible))
+        await nv.addVolume({ url, name: 'labels.nii.gz', colormap: 'structures', opacity: cur.labelOpacity } as never)
+        nv.isLegendVisible = false
+      } catch (err) {
+        if (nvRef.current === nv) pRef.current.onStatus({ loading: false, error: `Could not load the colour overlay: ${(err as Error)?.message ?? err}` })
+      }
+    })()
+  }, [p.labelsUrl, ready])
 
   useEffect(() => {
     const nv = nvRef.current
