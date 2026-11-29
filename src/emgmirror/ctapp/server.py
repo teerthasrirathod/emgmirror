@@ -94,8 +94,22 @@ def _to_nifti(job: str, d: Path) -> Path:
 
     up = next(d.glob("upload.*"))
     out = d / "ct.nii.gz"
-    normalize_upload(up, d, out, max_expanded_bytes=6 * MAX_UPLOAD)
+    hint = json.loads((d / "status.json").read_text()).get("modality_hint") if (d / "status.json").exists() else None
+    normalize_upload(up, d, out, max_expanded_bytes=6 * MAX_UPLOAD, modality_hint=hint)
     return out
+
+
+def _finish_non_ct(job: str, d: Path, volume: Path, t0: float) -> bool:
+    """Route by intake modality. Returns True when the job was finished here (MR volume-only);
+    False for CT, which continues through segmentation and meshing. X-ray raises a plain message."""
+    from emgmirror.ctapp.modality import route_for, write_volume_only_result
+
+    if route_for(d) == "CT":
+        return False
+    write_volume_only_result(job, d, volume)
+    _status(d, state="done", step="done", seconds=round(time.time() - t0))
+    _log(job, f"done (volume only) in {time.time() - t0:.0f}s")
+    return True
 
 
 def _grid(img) -> dict:
@@ -187,6 +201,8 @@ def _process(job: str) -> None:
     try:
         _status(d, state="running", step="reading")
         ct = _to_nifti(job, d)
+        if _finish_non_ct(job, d, ct, t0):
+            return
         _status(d, step="segmenting")
         seg = d / "seg"
         cmd = [sys.executable, "-m", "emgmirror.ctseg", "run", "--input", str(ct), "--out", str(seg),
@@ -284,10 +300,20 @@ threading.Thread(target=_worker, daemon=True).start()
 # ------------------------------------------------------------------ API
 # Cloud Run limits one HTTP/1 request to 32 MB, so the browser sends the scan in parts:
 # create -> part 0..n (in order) -> start.
+def _modality_hint(modality: str | None) -> str | None:
+    from emgmirror.ctapp.modality import normalize_modality
+
+    try:
+        return normalize_modality(modality, default=None)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
 @app.post("/api/jobs")
-def create_job(name: str = "scan.zip"):
+def create_job(name: str = "scan.zip", modality: str | None = None):
     from emgmirror.ctapp.intake import upload_suffix
 
+    hint = _modality_hint(modality)
     suffix = upload_suffix(name)
     if suffix is None:
         raise HTTPException(400, "Upload a CT series ZIP or a supported 3D volume (.nii, .nii.gz, .nrrd, .mha, .nhdr, .mhd, .hdr).")
@@ -297,7 +323,7 @@ def create_job(name: str = "scan.zip"):
     d.mkdir()
     ext = suffix
     (d / f"upload{ext}").touch()
-    _status(d, state="uploading", step="received", created=time.time(), parts=0, size=0)
+    _status(d, state="uploading", step="received", created=time.time(), parts=0, size=0, modality_hint=hint)
     return {"job": job}
 
 
@@ -324,15 +350,16 @@ async def upload_part(job: str, n: int, request: Request):
 
 
 @app.post("/api/jobs/{job}/start")
-def start_job(job: str):
+def start_job(job: str, modality: str | None = None):
     d = _job_dir(job)
+    hint = _modality_hint(modality)
     st = json.loads((d / "status.json").read_text())
     if st.get("state") != "uploading":
         return {"job": job, "state": st.get("state")}
     if not st.get("size"):
         shutil.rmtree(d, ignore_errors=True)
         raise HTTPException(400, "The upload was empty.")
-    _status(d, state="queued", step="received")
+    _status(d, state="queued", step="received", **({"modality_hint": hint} if hint else {}))
     work.put(job)
     _log(job, f"queued ({st['size'] // 1024 // 1024} MB)")
     return {"job": job, "position": work.qsize()}
