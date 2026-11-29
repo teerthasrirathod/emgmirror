@@ -16,6 +16,7 @@ Research use, not for diagnosis or surgical planning.
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import secrets
@@ -55,7 +56,11 @@ app = FastAPI(title="CT to 3D", docs_url=None, redoc_url=None)
 
 STEPS = ["received", "reading", "preview_ready", "segmenting", "building 3D", "done"]
 PREVIEW_FILE = "preview.json"
-RENDER_MAX_DIM = 256
+# Display copy for the 3D volume tab: a total voxel budget (16M int16 voxels ~ 32 MB) with near-isotropic voxels.
+# A per-axis cap alone over-shrinks the long axis of whole-body scans (e.g. 512x512x800 at 1 mm became 4 mm slices),
+# which shows as banding in the render. RENDER_MAX_DIM stays as a hard per-axis ceiling for WebGL 3D textures.
+RENDER_MAX_VOXELS = 16_000_000
+RENDER_MAX_DIM = 512
 
 
 def _job_dir(job: str) -> Path:
@@ -123,8 +128,29 @@ def _write_json(f: Path, doc: dict) -> None:
     tmp.replace(f)
 
 
-def _render_volume(src: Path, dst: Path, max_dim: int = RENDER_MAX_DIM) -> dict:
-    """Block-average the canonical CT to at most ``max_dim`` voxels per axis for the 3D volume render.
+def _render_factors(size, spacing, max_voxels: int = RENDER_MAX_VOXELS, max_dim: int = RENDER_MAX_DIM) -> list[int]:
+    """Integer block-shrink factors that fit ``max_voxels`` in total and ``max_dim`` per axis while keeping the
+    output voxels as close to cubic as integer factors allow (fine axes are shrunk more than coarse ones)."""
+    size = [int(n) for n in size]
+    spacing = [float(s) for s in spacing]
+    extent = math.prod(n * s for n, s in zip(size, spacing))
+    target = max(min(spacing), (extent / max_voxels) ** (1 / 3))
+    for _ in range(200):
+        natural = [max(1, round(target / s)) for s in spacing]
+        factors = [max(f, -(-n // max_dim)) for f, n in zip(natural, size)]
+        # an axis forced coarser by the per-axis ceiling raises the target for the others, to stay near-isotropic
+        # (axes that are natively coarse, e.g. thick slices of a small scan, never trigger this)
+        forced = [f * s for f, g, s in zip(factors, natural, spacing) if f > g]
+        if forced and max(forced) > target * 1.5:
+            factors = [max(f, round(max(forced) / s)) for f, s in zip(factors, spacing)]
+        if math.prod(n // f for n, f in zip(size, factors)) <= max_voxels:
+            return factors
+        target *= 1.05
+    return factors
+
+
+def _render_volume(src: Path, dst: Path, max_voxels: int = RENDER_MAX_VOXELS, max_dim: int = RENDER_MAX_DIM) -> dict:
+    """Block-average the canonical CT into a display copy for the 3D volume render (see ``_render_factors``).
 
     Display only: the slice views, segmentation and meshing all read the full-resolution volume.
     ``BinShrink`` averages whole voxel blocks and keeps the physical extent and orientation.
@@ -132,7 +158,7 @@ def _render_volume(src: Path, dst: Path, max_dim: int = RENDER_MAX_DIM) -> dict:
     import SimpleITK as sitk
 
     img = sitk.ReadImage(str(src))
-    factors = [max(1, -(-int(n) // max_dim)) for n in img.GetSize()]
+    factors = _render_factors(img.GetSize(), img.GetSpacing(), max_voxels, max_dim)
     if all(f == 1 for f in factors):
         shutil.copy2(src, dst)
         return {"operation": "none", "resampled": False, "source_grid": _grid(img), "output_grid": _grid(img)}

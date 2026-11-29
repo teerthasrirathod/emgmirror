@@ -208,13 +208,7 @@ export default function UploadHome() {
             </label>
 
             <p className="home-try">
-              <a className="sample-link" href="/?result=sample/">
-                See the multi-structure CT sample
-              </a>{' '}
-              (thorax, abdomen and pelvis only; dataset reference labels, not emgmirror output)
-            </p>
-            <p className="home-try">
-              <a className="sample-link" href="/?result=visible-human/">
+              <a className="sample-link" href="/?result=demo/whole-skeleton/">
                 Open the full-body skeletal CT reference
               </a>{' '}
               (142 labelled bones from real whole-body CT; reference data, not emgmirror inference; elbow coverage is incomplete in the source scan)

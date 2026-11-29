@@ -60,7 +60,7 @@ The viewer also reads these optional keys, proposed for S2:
 | `structures[].display.material` | `bone`, `artery`, `vein`, `organ`, `muscle` | guessed from the id |
 | `volumes.ct_preview` | a ≤256-voxel copy of the CT for the slice inside the 3D view | `ct.nii.gz`, downsampled in a worker |
 | `study.{study_date, series_description, study_hash}` | de-identified identifiers shown on every screen | a red "Study details missing" message |
-| `volumes.ct_render` | display-only, block-averaged copy (≤256 voxels per axis) for the 3D volume tab | `ct_preview`, then `ct` |
+| `volumes.ct_render` | display-only, block-averaged copy (≤16M voxels in total, near-isotropic, ≤512 per axis) for the 3D volume tab | `ct_preview`, then `ct` |
 | `modality` | HU presets in the 3D volume tab apply only to `CT` | `CT` |
 
 ### Preview before the 3D model (upload app)
