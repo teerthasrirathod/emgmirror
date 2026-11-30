@@ -36,9 +36,13 @@ Do not put patient scans, model weights, or private evaluation data in Git. Keep
 ## Development checks
 
 ```powershell
-python -m pytest tests\ctseg tests\ctmesh tests\test_ct_dicom.py tests\test_ct_validate.py -q
+python -m pytest tests\ctseg tests\ctmesh tests\test_ct_dicom.py tests\test_ct_validate.py tests\test_ctapp_modality.py tests\test_ctapp_preview.py -q
 cd web\ct-viewer
+npx playwright install chromium
 npm run build
+npx playwright test --trace off
 ```
+
+Pull requests and pushes to `main` run the `CI / python-tests` and `CI / viewer` checks. After these checks are visible on GitHub, require both in the `protect-main` ruleset.
 
 `requirements-ctseg.txt` and `requirements-ctmesh.txt` declare the inference and mesh stacks. `deploy/ctapp/` contains the hosted container configuration. See `docs/CT_TO_3D.md` and `docs/ct_platform/` for plans, datasets, requirements, and research evidence.
