@@ -186,7 +186,9 @@ def _write_preview(job: str, d: Path, ct: Path, t0: float, modality: str = "CT")
         reader = sitk.ImageFileReader()
         reader.SetFileName(str(ct))
         reader.ReadImageInformation()
+        from emgmirror.ctapp.hu_check import notices
         intake_file = d / "intake.json"
+        intake = json.loads(intake_file.read_text(encoding="utf-8")) if intake_file.exists() else None
         doc = {
             "version": 1,
             "stage": "preview",
@@ -194,7 +196,8 @@ def _write_preview(job: str, d: Path, ct: Path, t0: float, modality: str = "CT")
             "volumes": {"ct": "ct.nii.gz", "ct_render": "ct_render.nii.gz"},
             "grid": _grid(reader),
             "render_volume": render,
-            "intake": json.loads(intake_file.read_text(encoding="utf-8")) if intake_file.exists() else None,
+            "intake": intake,
+            "warnings": notices(intake),
             "study": {"study_date": None, "series_description": f"Uploaded {modality}", "study_hash": job[:12]},
         }
         _write_json(res / PREVIEW_FILE, doc)
@@ -273,10 +276,17 @@ def _resample_labels(src: Path, dst: Path, mm: float = 1.5) -> dict:
 
 
 def _run(cmd: list[str], job: str, d: Path, ok_if: Path | None = None, env: dict | None = None) -> None:
+    """Run one pipeline step; a failure raises a classified ``failures.JobFailure`` (see that module)."""
+    from emgmirror.ctapp import failures
+
     log = d / "log.txt"
-    with log.open("a") as fh:
-        p = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, timeout=3 * 3600,
-                           env={**os.environ, **(env or {})})
+    try:
+        with log.open("a") as fh:
+            p = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, timeout=3 * 3600,
+                               env={**os.environ, **(env or {})})
+    except subprocess.TimeoutExpired:
+        _log(job, "step timed out")
+        raise failures.timeout() from None
     if p.returncode != 0 and ok_if is not None and ok_if.exists():
         return  # finished with QC warnings on some structures: the result is still usable
     if p.returncode != 0:
@@ -284,9 +294,9 @@ def _run(cmd: list[str], job: str, d: Path, ok_if: Path | None = None, env: dict
         # engine output names no patient data (the input is a de-identified NIfTI); keep it for operators
         for ln in lines[-40:]:
             print(f"[ctapp] job={job} | {ln[:300]}", flush=True)
-        tail = lines[-3:]
-        msg = next((t for t in reversed(tail) if t.startswith("refused:")), None)
-        raise RuntimeError(msg.replace("refused:", "").strip() if msg else "Processing failed. Try a thinner-slice CT series.")
+        failure = failures.classify_process(p.returncode, lines[-40:], job)
+        _log(job, f"step exited {p.returncode}: {failure.error_class}")
+        raise failure
 
 
 def _process(job: str) -> None:
@@ -344,6 +354,10 @@ def _process(job: str) -> None:
         intake_file = d / "intake.json"
         if intake_file.exists():
             m["intake"] = json.loads(intake_file.read_text(encoding="utf-8"))
+            from emgmirror.ctapp.hu_check import notices
+            extra = [n for n in notices(m["intake"]) if n not in m.get("warnings", [])]
+            if extra:  # ANN-61: plain notices the viewer shows next to the images
+                m["warnings"] = [*m.get("warnings", []), *extra]
         labels_doc = json.loads((seg / "labels.json").read_text(encoding="utf-8"))
         provenance_doc = json.loads((seg / "provenance.json").read_text(encoding="utf-8"))
         plan = provenance_doc.get("plan", {})
@@ -378,14 +392,21 @@ def _process(job: str) -> None:
                 "warnings": ["No finding-analysis adapter is configured for this job."],
             }, indent=2), encoding="utf-8")
         m["analysis"] = {"file": "analysis.json"}
+        from emgmirror.ctapp.failures import partial_reasons
+
+        reasons = partial_reasons(provenance_doc, labels_doc)
+        m["processing"].update(partial=bool(reasons), partial_reasons=reasons)
         m.setdefault("study", {"study_date": None, "series_description": "Uploaded CT", "study_hash": job[:12]})
         _write_json(res / "manifest.json", m)
         shutil.rmtree(seg, ignore_errors=True)
         _status(d, state="done", step="done", seconds=round(time.time() - t0))
         _log(job, f"done in {time.time() - t0:.0f}s")
     except Exception as e:  # noqa: BLE001 - report every failure to the user plainly
-        _status(d, state="failed", error=str(e)[:400] or "Processing failed.")
-        _log(job, f"failed: {type(e).__name__}")
+        from emgmirror.ctapp.failures import classify_exception
+
+        failure = classify_exception(e, job)
+        _status(d, state="failed", **failure.status())
+        _log(job, f"failed: {type(e).__name__} ({failure.error_class})")
 
 
 def _worker() -> None:
@@ -466,6 +487,38 @@ def start_job(job: str, modality: str | None = None):
     work.put(job)
     _log(job, f"queued ({st['size'] // 1024 // 1024} MB)")
     return {"job": job, "position": work.qsize()}
+
+
+MAX_RETRIES = 3
+
+
+@app.post("/api/jobs/{job}/retry")
+def retry_job(job: str):
+    """Re-queue a failed job from its stored upload. Outputs of the failed attempt are removed first,
+    so the viewer can never show them as this attempt's result."""
+    d = _job_dir(job)
+    st = json.loads((d / "status.json").read_text())
+    if st.get("state") != "failed":
+        raise HTTPException(409, "Only a failed job can be retried.")
+    if st.get("retryable") is False:
+        raise HTTPException(409, "This scan was refused; retrying gives the same answer. Upload a different series.")
+    retries = int(st.get("retries", 0))
+    if retries >= MAX_RETRIES:
+        raise HTTPException(409, "This job has been retried too often. Upload the scan again.")
+    up = next(d.glob("upload.*"), None)
+    if up is None or not up.stat().st_size:
+        raise HTTPException(410, "The upload is no longer stored. Upload the scan again.")
+    for sub in ("result", "seg", "input_package"):
+        shutil.rmtree(d / sub, ignore_errors=True)
+    for key in ("error", "error_class", "action", "retryable", "preview", "seconds"):
+        st.pop(key, None)
+    st.update(state="queued", step="received", retries=retries + 1, updated=time.time())
+    tmp = (d / "status.json").with_suffix(".tmp")
+    tmp.write_text(json.dumps(st))
+    tmp.replace(d / "status.json")
+    work.put(job)
+    _log(job, f"re-queued (retry {retries + 1})")
+    return {"job": job, "state": "queued", "position": work.qsize()}
 
 
 @app.get("/api/jobs/{job}")

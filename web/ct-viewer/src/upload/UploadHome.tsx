@@ -101,8 +101,8 @@ export default function UploadHome() {
         if (!r.ok) throw new Error('This job is no longer available.')
         const s = await r.json()
         if (stop) return
-        if (s.state === 'done' || s.preview?.ready) location.href = `/?result=${encodeURIComponent(`/results/${phase.job}/`)}&job=${phase.job}`
-        else if (s.state === 'failed') setPhase({ kind: 'failed', message: s.error || 'Processing failed.' })
+        // a failed job opens in the viewer too: it shows the reason with Retry and Upload a different series
+        if (s.state === 'done' || s.state === 'failed' || s.preview?.ready) location.href = `/?result=${encodeURIComponent(`/results/${phase.job}/`)}&job=${phase.job}`
         else if (s.step !== phase.step) setPhase({ ...phase, step: s.step })
       } catch (e) {
         if (!stop) setPhase({ kind: 'failed', message: (e as Error).message })

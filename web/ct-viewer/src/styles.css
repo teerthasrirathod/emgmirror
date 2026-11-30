@@ -267,6 +267,12 @@ dialog.downloads::backdrop { background: rgba(10, 14, 20, 0.45); }
 .approval:disabled { cursor: default; opacity: 1; }
 .net { font-weight: 600; color: var(--muted); }
 .net.off { color: var(--danger-text); }
+.partial-notice { padding: 6px 14px; background: var(--warn-bg); color: var(--warn-text); border-bottom: 1px solid var(--border); font-size: 13px; line-height: 1.4; }
+.partial-notice p { margin: 0; }
+.job-failed { display: grid; justify-items: center; gap: 8px; }
+.job-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }
+.job-actions .primary { border-color: var(--accent); font-weight: 650; }
+.job-actions .button-link { display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 6px; padding: 6px 12px; min-height: 32px; text-decoration: none; }
 .ref-warning { background: #b00020; color: #ffffff; font-weight: 800; padding: 8px 14px; text-align: center; font-size: 16px; letter-spacing: 0.02em; }
 .ref-bar { grid-area: ref; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 14px; background: var(--panel-2); border-bottom: 1px solid var(--border); }
 .ref-bar button { border: 2px solid var(--accent); background: var(--panel); color: var(--text); border-radius: 8px; padding: 8px 14px; font-weight: 700; cursor: pointer; }
