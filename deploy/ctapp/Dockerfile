@@ -23,9 +23,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 # torch and torchvision must come from the same (CPU) build, or torchvision ops fail at import
-RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
+RUN pip install --no-cache-dir "torch==2.14.1" "torchvision==0.29.1" \
+      --index-url https://download.pytorch.org/whl/cpu \
+    && python -c "import torch, torchvision.ops"
 COPY requirements-ctseg.txt requirements-ctmesh.txt ./
-RUN grep -v -E "^\s*(moosez|torch)" requirements-ctseg.txt > req-seg.txt \
+RUN grep -v -E "^\s*(moosez|torch|torchvision)" requirements-ctseg.txt > req-seg.txt \
     && pip install --no-cache-dir -r req-seg.txt -r requirements-ctmesh.txt \
        "fastapi>=0.110" "uvicorn[standard]>=0.29" pyyaml scikit-image fast-simplification networkx
 # bake the Apache-licensed TotalSegmentator `total` weights (1.5 mm and 3 mm) into the image; no usage statistics
