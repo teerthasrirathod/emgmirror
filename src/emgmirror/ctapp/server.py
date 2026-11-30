@@ -61,6 +61,12 @@ PREVIEW_FILE = "preview.json"
 # which shows as banding in the render. RENDER_MAX_DIM stays as a hard per-axis ceiling for WebGL 3D textures.
 RENDER_MAX_VOXELS = 16_000_000
 RENDER_MAX_DIM = 512
+# Display copy for the slice views of large scans (ANN-25): a thin-slice 512x512x1500 int16 CT is ~790 MB
+# uncompressed, which the browser would have to download, gunzip and hold as a GPU texture. Scans with an axis
+# above this size also get ``ct_preview.nii.gz`` (block-averaged to at most this many voxels per axis) and,
+# once segmented, ``labels_preview.nii.gz`` on the same grid. Segmentation and meshing use the full volume.
+DISPLAY_MAX_DIM = 512
+SERIES_FILE = "series.json"
 
 
 def _job_dir(job: str) -> Path:
@@ -103,9 +109,22 @@ def _to_nifti(job: str, d: Path) -> Path:
 
     up = next(d.glob("upload.*"))
     out = d / "ct.nii.gz"
-    hint = json.loads((d / "status.json").read_text()).get("modality_hint") if (d / "status.json").exists() else None
-    normalize_upload(up, d, out, max_expanded_bytes=6 * MAX_UPLOAD, modality_hint=hint)
+    st = json.loads((d / "status.json").read_text()) if (d / "status.json").exists() else {}
+    normalize_upload(up, d, out, max_expanded_bytes=6 * MAX_UPLOAD, modality_hint=st.get("modality_hint"),
+                     selection=st.get("series_selection"))
     return out
+
+
+def _series_listing(d: Path) -> dict:
+    """The upload's loadable series / volumes and the automatic choice (``intake.list_candidates``), cached."""
+    from emgmirror.ctapp.intake import list_candidates
+
+    f = d / SERIES_FILE
+    if f.exists():
+        return json.loads(f.read_text(encoding="utf-8"))
+    listing = list_candidates(next(d.glob("upload.*")), d, max_expanded_bytes=6 * MAX_UPLOAD)
+    _write_json(f, listing)
+    return listing
 
 
 def _finish_non_ct(job: str, d: Path, volume: Path, t0: float) -> bool:
@@ -115,7 +134,10 @@ def _finish_non_ct(job: str, d: Path, volume: Path, t0: float) -> bool:
 
     if route_for(d) == "CT":
         return False
-    write_volume_only_result(job, d, volume)
+    m = write_volume_only_result(job, d, volume)
+    if (d / "result" / "ct_preview.nii.gz").exists():  # a large scan: slice views read the display copy
+        m["volumes"]["ct_preview"] = "ct_preview.nii.gz"
+        _write_json(d / "result" / "manifest.json", m)
     _status(d, state="done", step="done", seconds=round(time.time() - t0))
     _log(job, f"done (volume only) in {time.time() - t0:.0f}s")
     return True
@@ -149,15 +171,18 @@ def _render_factors(size, spacing, max_voxels: int = RENDER_MAX_VOXELS, max_dim:
     return factors
 
 
-def _render_volume(src: Path, dst: Path, max_voxels: int = RENDER_MAX_VOXELS, max_dim: int = RENDER_MAX_DIM) -> dict:
+def _render_volume(src: Path, dst: Path, max_voxels: int = RENDER_MAX_VOXELS, max_dim: int = RENDER_MAX_DIM,
+                   img=None) -> dict:
     """Block-average the canonical CT into a display copy for the 3D volume render (see ``_render_factors``).
 
-    Display only: the slice views, segmentation and meshing all read the full-resolution volume.
+    Display only: segmentation and meshing read the full-resolution volume (the slice views too, unless the
+    scan is large enough to get ``ct_preview``, see ``_display_volume``).
     ``BinShrink`` averages whole voxel blocks and keeps the physical extent and orientation.
+    ``img`` is the already-loaded ``src`` (saves reading the full volume twice).
     """
     import SimpleITK as sitk
 
-    img = sitk.ReadImage(str(src))
+    img = sitk.ReadImage(str(src)) if img is None else img
     factors = _render_factors(img.GetSize(), img.GetSpacing(), max_voxels, max_dim)
     if all(f == 1 for f in factors):
         shutil.copy2(src, dst)
@@ -166,6 +191,26 @@ def _render_volume(src: Path, dst: Path, max_voxels: int = RENDER_MAX_VOXELS, ma
     sitk.WriteImage(out, str(dst), True)
     return {"operation": "block-average downsample for 3D volume rendering only", "resampled": True,
             "shrink_factors_xyz": factors, "source_grid": _grid(img), "output_grid": _grid(out)}
+
+
+def _display_volume(img, dst: Path, max_dim: int | None = None) -> dict | None:
+    """Write a slice-view display copy when an axis exceeds ``max_dim`` (default ``DISPLAY_MAX_DIM``) voxels;
+    ``None`` when not needed.
+
+    Each such axis is block-averaged by the smallest integer factor that brings it to ``max_dim`` or less
+    (``BinShrink``: physical extent and orientation kept; HU are block means). Display only.
+    """
+    import SimpleITK as sitk
+
+    max_dim = max_dim or DISPLAY_MAX_DIM
+    factors = [max(1, -(-int(n) // max_dim)) for n in img.GetSize()]
+    if all(f == 1 for f in factors):
+        return None
+    out = sitk.BinShrink(img, factors)
+    sitk.WriteImage(out, str(dst), True)
+    return {"operation": "block-average downsample for the slice views only", "resampled": True,
+            "max_voxels_per_axis": max_dim, "shrink_factors_xyz": factors,
+            "source_grid": _grid(img), "output_grid": _grid(out)}
 
 
 def _write_preview(job: str, d: Path, ct: Path, t0: float, modality: str = "CT") -> None:
@@ -182,20 +227,27 @@ def _write_preview(job: str, d: Path, ct: Path, t0: float, modality: str = "CT")
         res = d / "result"
         res.mkdir(exist_ok=True)
         shutil.copy2(ct, res / "ct.nii.gz")
-        render = _render_volume(ct, res / "ct_render.nii.gz")
+        img = sitk.ReadImage(str(ct))  # read once for both display copies
+        render = _render_volume(ct, res / "ct_render.nii.gz", img=img)
+        display = _display_volume(img, res / "ct_preview.nii.gz")
+        del img
         reader = sitk.ImageFileReader()
         reader.SetFileName(str(ct))
         reader.ReadImageInformation()
         from emgmirror.ctapp.hu_check import notices
         intake_file = d / "intake.json"
         intake = json.loads(intake_file.read_text(encoding="utf-8")) if intake_file.exists() else None
+        volumes = {"ct": "ct.nii.gz", "ct_render": "ct_render.nii.gz"}
+        if display:
+            volumes["ct_preview"] = "ct_preview.nii.gz"
         doc = {
             "version": 1,
             "stage": "preview",
             "modality": modality,
-            "volumes": {"ct": "ct.nii.gz", "ct_render": "ct_render.nii.gz"},
+            "volumes": volumes,
             "grid": _grid(reader),
             "render_volume": render,
+            **({"display_volume": display} if display else {}),
             "intake": intake,
             "warnings": notices(intake),
             "study": {"study_date": None, "series_description": f"Uploaded {modality}", "study_hash": job[:12]},
@@ -337,6 +389,10 @@ def _process(job: str) -> None:
         if labels_to_ct["resampled"]:
             shutil.copy2(seg / "labels.nii.gz", res / "labels_model_grid.nii.gz")
         shutil.copy2(labels_native, res / "labels.nii.gz")
+        display_labels = None
+        if (res / "ct_preview.nii.gz").exists():  # large scan: labels for the slice views on the display grid
+            display_labels = _labels_to_reference(labels_native, res / "ct_preview.nii.gz",
+                                                  res / "labels_preview.nii.gz")
         model_input = seg / "image.nii.gz"
         if model_input.exists():
             shutil.copy2(model_input, res / "model_input.nii.gz")
@@ -345,6 +401,8 @@ def _process(job: str) -> None:
         m["volumes"].update({"ct": "ct.nii.gz", "labels": "labels.nii.gz"})
         if (res / "ct_render.nii.gz").exists():
             m["volumes"]["ct_render"] = "ct_render.nii.gz"
+        if display_labels is not None:
+            m["volumes"].update({"ct_preview": "ct_preview.nii.gz", "labels_preview": "labels_preview.nii.gz"})
         m["stage"] = "complete"
         m.setdefault("modality", "CT")
         if labels_to_ct["resampled"]:
@@ -380,6 +438,8 @@ def _process(job: str) -> None:
                 "mesh_grid_preparation": mesh_grid,
                 "model_input_volume": "model_input.nii.gz" if model_input.exists() else "ct.nii.gz",
                 "model_labels": "labels_model_grid.nii.gz" if labels_to_ct["resampled"] else "labels.nii.gz",
+                **({"slice_view_volume": "ct_preview.nii.gz", "slice_view_labels": "labels_preview.nii.gz",
+                    "labels_to_slice_view_grid": display_labels} if display_labels is not None else {}),
             },
         }
         analysis_file = res / "analysis.json"
@@ -469,12 +529,32 @@ async def upload_part(job: str, n: int, request: Request):
                 shutil.rmtree(d, ignore_errors=True)
                 raise HTTPException(413, f"The scan is larger than {MAX_UPLOAD // 1024 // 1024} MB.")
             fh.write(chunk)
+    for stale in (SERIES_FILE, "input_package.json"):  # a listing made before this part is out of date
+        (d / stale).unlink(missing_ok=True)
     _status(d, parts=n + 1, size=size)
     return {"received": n + 1, "size": size}
 
 
+@app.get("/api/jobs/{job}/series")
+def job_series(job: str):
+    """Series (DICOM ZIP) or volumes (multi-volume ZIP) intake can load, and which one it would pick.
+
+    Call after the last part, before ``start``. ``selectable`` is true when the user has a choice (more than
+    one usable candidate); pass a candidate ``id`` as ``start?series=<id>`` to override ``default``.
+    """
+    d = _job_dir(job)
+    st = json.loads((d / "status.json").read_text())
+    if not st.get("size"):
+        raise HTTPException(409, "The upload has not finished yet.")
+    try:
+        listing = _series_listing(d)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return {"job": job, **listing, "selected": st.get("series_selection")}
+
+
 @app.post("/api/jobs/{job}/start")
-def start_job(job: str, modality: str | None = None):
+def start_job(job: str, modality: str | None = None, series: str | None = None):
     d = _job_dir(job)
     hint = _modality_hint(modality)
     st = json.loads((d / "status.json").read_text())
@@ -483,10 +563,21 @@ def start_job(job: str, modality: str | None = None):
     if not st.get("size"):
         shutil.rmtree(d, ignore_errors=True)
         raise HTTPException(400, "The upload was empty.")
-    _status(d, state="queued", step="received", **({"modality_hint": hint} if hint else {}))
+    series = series.strip() if series and series.strip() else None
+    if series is not None:
+        try:
+            listing = _series_listing(d)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        usable = [c["id"] for c in listing.get("candidates", []) if c.get("usable") and c.get("id") is not None]
+        if series not in usable:
+            raise HTTPException(400, f"'{series}' is not a series or volume that can be processed from this upload. "
+                                     f"Choose one of: {', '.join(usable) or 'none'}.")
+    _status(d, state="queued", step="received", series_selection=series,
+            **({"modality_hint": hint} if hint else {}))
     work.put(job)
-    _log(job, f"queued ({st['size'] // 1024 // 1024} MB)")
-    return {"job": job, "position": work.qsize()}
+    _log(job, f"queued ({st['size'] // 1024 // 1024} MB{', series chosen by the user' if series else ''})")
+    return {"job": job, "position": work.qsize(), "series": series}
 
 
 MAX_RETRIES = 3

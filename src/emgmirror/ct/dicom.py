@@ -295,22 +295,26 @@ def load_series(info: SeriesInfo, stack: int | None = None) -> sitk.Image:
         raise ValueError(f"series {info.number} stack {k} has gantry tilt (sheared slices) and is not resampled")
     idx = info.stacks[k]
     n = len(idx)
-    arr = np.empty((n, info.rows, info.cols), np.int16)
+    # Each slice is decoded and pasted straight into the int16 image (in place), so loading holds one full
+    # volume copy, not a numpy stack plus the SimpleITK copy of it (ANN-25: half the peak memory).
+    img = sitk.Image([int(info.cols), int(info.rows), n], sitk.sitkInt16)
     for k, i in enumerate(idx):
         ds = pydicom.dcmread(info.files[i])
         px = ds.pixel_array
+        if px.shape != (info.rows, info.cols):
+            raise ValueError(f"series {info.number}: a slice has {px.shape} pixels, expected "
+                             f"{(info.rows, info.cols)} (multi-frame or corrupt slice)")
         slope, icpt = float(ds.get("RescaleSlope", 1) or 1), float(ds.get("RescaleIntercept", 0) or 0)
         if slope == 1.0 and icpt == round(icpt):
             v = px.astype(np.int32) + int(icpt)
         else:
             v = np.rint(px.astype(np.float32) * slope + icpt)
-        arr[k] = np.clip(v, -32768, 32767)
+        img[:, :, k] = sitk.GetImageFromArray(np.clip(v, -32768, 32767).astype(np.int16))
     iop = np.array(info.iop)
     row_dir, col_dir = iop[:3], iop[3:]
     normal = np.cross(row_dir, col_dir)
     pos = np.array([info.positions[i] for i in idx])
     sp = float((pos[-1] - pos[0]) / (n - 1)) if n > 1 else float(info.slice_spacing or 1.0)
-    img = sitk.GetImageFromArray(arr)
     img.SetSpacing((float(info.pixel_spacing[1]), float(info.pixel_spacing[0]), sp))
     img.SetOrigin(tuple(float(v) for v in info.ipps[idx[0]]))
     img.SetDirection(tuple(float(v) for v in np.column_stack([row_dir, col_dir, normal]).ravel()))

@@ -148,15 +148,21 @@ def apply(info: dict, canonical: Path, job_dir: Path) -> dict:
     On refusal the intake record is written to ``job_dir / "intake.json"`` (so the refusal is on record) and
     ``ValueError(REFUSED_MESSAGE)`` is raised.
     """
+    precheck = info.pop("_hu_precheck", None)  # measured on the in-memory image by intake._write_canonical
     if info.get("modality", "CT") != "CT":
         info["hu_check"] = {"status": "not_applicable"}
         return info["hu_check"]
     import SimpleITK as sitk
 
-    image = sitk.ReadImage(str(canonical))
-    record = check(image, dicom=info.get("adapter") == "dicom-series")
+    image = None
+    if precheck is None:  # callers that did not go through intake._write_canonical
+        image = sitk.ReadImage(str(canonical))
+        precheck = check(image, dicom=info.get("adapter") == "dicom-series")
+    record = precheck
     info["hu_check"] = record
     if record["status"] == "corrected":
+        # rare path (volume files stored as HU + offset): read back once and rewrite the corrected volume
+        image = image if image is not None else sitk.ReadImage(str(canonical))
         sitk.WriteImage(subtract_offset(image, record["offset"]), str(canonical), True)
         info["intensity_units"] = f"HU (constant offset of {record['offset']} removed at intake)"
         info.setdefault("conversion_history", []).append({

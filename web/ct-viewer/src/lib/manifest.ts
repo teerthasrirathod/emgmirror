@@ -161,8 +161,9 @@ export interface Preview {
   version: 1
   stage: 'preview'
   modality?: string
-  /** `ct_render` is a display-only, block-averaged copy (at most 256 voxels per axis) for the 3D volume render. */
-  volumes: { ct: string; ct_render?: string }
+  /** `ct_render` is a display-only, block-averaged copy (at most 256 voxels per axis) for the 3D volume render.
+   * `ct_preview` (large scans only) is a display copy of at most 512 voxels per axis for the slice views. */
+  volumes: { ct: string; ct_render?: string; ct_preview?: string }
   grid?: Record<string, unknown>
   render_volume?: Record<string, unknown>
   intake?: Record<string, unknown> | null
