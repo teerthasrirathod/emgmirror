@@ -99,12 +99,17 @@ test('a partial run names the bones that were not modelled', async ({ page }) =>
       partial: true,
       partial_reasons: [
         { code: 'model_unavailable', source: 'moose:clin_ct_peripheral_bones', structures: ['Left humerus', 'Right humerus'], message: 'Model moose:clin_ct_peripheral_bones was unavailable; its structures were not modelled.' },
-        { code: 'analysis_not_scheduled', message: 'Finding analysis was not run for this job.' },
       ],
     },
   }
   await stub(page, { state: 'done', step: 'done', preview: PREVIEW_READY }, partial)
   const notice = page.getByTestId('partial-notice')
   await expect(notice).toContainText('Some bones were not modelled: Left humerus, Right humerus.')
-  await expect(notice).toContainText('Finding analysis was not run for this job.')
+})
+
+test('a clean result with finding analysis not scheduled shows no partial notice', async ({ page }) => {
+  const clean = { ...manifest, analysis: { file: 'analysis.json' }, processing: { ...(manifest.processing ?? {}), profile: 'skeletal', partial: false, partial_reasons: [] } }
+  await stub(page, { state: 'done', step: 'done', preview: PREVIEW_READY }, clean)
+  await expect(page.getByText(/143 of 143 shown/)).toBeVisible()
+  await expect(page.getByTestId('partial-notice')).toHaveCount(0)
 })

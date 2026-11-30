@@ -176,9 +176,9 @@ def test_success_extends_preview_into_full_manifest(job_dir, monkeypatch):
     assert m["intake"] == {"adapter": "synthetic"}
     assert m["processing"]["geometry"]["viewer_volume"] == "ct.nii.gz"
     assert m["analysis"] == {"file": "analysis.json"}
-    # no finding-analysis adapter ran: the run is flagged partial (ANN-29)
-    assert m["processing"]["partial"] is True
-    assert [r["code"] for r in m["processing"]["partial_reasons"]] == ["analysis_not_scheduled"]
+    # finding analysis is out of MVP scope: not_scheduled is recorded but does not make the run partial (ANN-29)
+    assert json.loads((res / "analysis.json").read_text())["status"] == "not_scheduled"
+    assert m["processing"]["partial"] is False and m["processing"]["partial_reasons"] == []
     assert m["study"]["study_hash"] == JOB[:12]
     # ... with additive keys
     assert m["stage"] == "complete" and m["modality"] == "CT"
@@ -235,3 +235,29 @@ def test_preview_failure_does_not_block_segmentation(job_dir, monkeypatch):
     st = _status(job_dir)
     assert "preview" not in st
     assert st["state"] == "failed"
+
+
+def test_unavailable_moose_run_makes_the_result_partial(job_dir, monkeypatch):
+    moose = "moose:clin_ct_peripheral_bones"
+
+    def fake_run(cmd, job, d, ok_if=None, env=None):
+        if "emgmirror.ctseg" in cmd:
+            _fake_segmentation(d)
+            seg = d / "seg"
+            (seg / "provenance.json").write_text(json.dumps({"plan": {"base": "total", "moose": [moose]}, "models": [
+                {"source": "totalsegmentator:total", "status": "ok"},
+                {"source": moose, "status": "unavailable", "error": "ModuleNotFoundError: No module named 'moosez'"},
+            ]}))
+            (seg / "labels.json").write_text(json.dumps({"labels": [{"id": 1, "name": "femur_left"}], "qc": {
+                "anatomy_coverage": [{"anatomy_id": "humerus_left", "name": "Left humerus", "status": "unavailable",
+                                      "scheduled_models": [moose]}]}}))
+        else:
+            _fake_mesh(d / "result")
+
+    monkeypatch.setattr(server, "_run", fake_run)
+    server._process(JOB)
+    m = json.loads((job_dir / "result" / "manifest.json").read_text())
+    assert m["processing"]["partial"] is True
+    (reason,) = m["processing"]["partial_reasons"]
+    assert reason["code"] == "model_unavailable" and reason["source"] == moose
+    assert reason["structures"] == ["Left humerus"]

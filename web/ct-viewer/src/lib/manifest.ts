@@ -39,7 +39,7 @@ export interface StudyInfo {
 
 /** Sanitized execution summary. It reports work performed, not complete anatomy coverage. */
 export interface PartialReason {
-  code: 'model_unavailable' | 'model_failed' | 'analysis_not_scheduled' | string
+  code: 'model_unavailable' | 'model_failed' | string
   source?: string
   /** display names of the catalog anatomy whose scheduled model did not complete */
   structures?: string[]

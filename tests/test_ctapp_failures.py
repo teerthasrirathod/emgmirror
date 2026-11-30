@@ -153,7 +153,7 @@ def test_failed_step_logs_diagnostics(job_dir, monkeypatch, capsys):
 
 
 # ------------------------------------------------------------------ partial runs
-def test_partial_reasons_from_provenance_coverage_and_analysis():
+def test_partial_reasons_from_provenance_and_coverage():
     provenance = {"models": [
         {"source": "totalsegmentator:total", "status": "ok"},
         {"source": "moose:clin_ct_peripheral_bones", "status": "unavailable"},
@@ -165,11 +165,11 @@ def test_partial_reasons_from_provenance_coverage_and_analysis():
          "scheduled_models": ["totalsegmentator:total"]},
         {"anatomy_id": "patella", "name": "Patella", "status": "unavailable", "scheduled_models": []},
     ]}}
-    reasons = failures.partial_reasons(provenance, labels, {"status": "not_scheduled"})
-    assert [r["code"] for r in reasons] == ["model_unavailable", "analysis_not_scheduled"]
+    reasons = failures.partial_reasons(provenance, labels)
+    assert [r["code"] for r in reasons] == ["model_unavailable"]
     assert reasons[0]["source"] == "moose:clin_ct_peripheral_bones"
     assert reasons[0]["structures"] == ["Left humerus"]
-    assert failures.partial_reasons({"models": [{"source": "a", "status": "ok"}]}, {}, {"status": "complete"}) == []
+    assert failures.partial_reasons({"models": [{"source": "a", "status": "ok"}]}, {}) == []
 
 
 # ------------------------------------------------------------------ retry endpoint

@@ -122,12 +122,13 @@ def classify_exception(exc: BaseException, job: str) -> JobFailure:
 
 
 # ------------------------------------------------------------------ partial results
-def partial_reasons(provenance: dict, labels: dict, analysis: dict | None) -> list[dict]:
-    """Why a successful run is incomplete, from what ctseg and the analysis sidecar already report.
+def partial_reasons(provenance: dict, labels: dict) -> list[dict]:
+    """Why a successful run is incomplete, from what ctseg already reports.
 
-    A model run with status ``unavailable`` or ``failed`` (e.g. MOOSE peripheral bones) and an analysis
-    sidecar with status ``not_scheduled`` each add one reason. Structures are the catalog anatomy whose
-    scheduled model did not complete, as listed in ``labels.json`` ``qc.anatomy_coverage``.
+    Each anatomy model run with status ``unavailable`` or ``failed`` (e.g. MOOSE peripheral bones) adds one
+    reason. Structures are the catalog anatomy whose scheduled model did not complete, as listed in
+    ``labels.json`` ``qc.anatomy_coverage``. Finding analysis is out of MVP scope: its status stays in the
+    manifest's ``analysis`` entry and never makes a run partial.
     """
     coverage = labels.get("qc", {}).get("anatomy_coverage", []) or []
     reasons: list[dict] = []
@@ -145,6 +146,4 @@ def partial_reasons(provenance: dict, labels: dict, analysis: dict | None) -> li
             "structures": names,
             "message": f"Model {source} {verb}; its structures were not modelled.",
         })
-    if analysis is not None and analysis.get("status") == "not_scheduled":
-        reasons.append({"code": "analysis_not_scheduled", "message": "Finding analysis was not run for this job."})
     return reasons

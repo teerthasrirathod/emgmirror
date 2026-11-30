@@ -387,7 +387,7 @@ def _process(job: str) -> None:
         m["analysis"] = {"file": "analysis.json"}
         from emgmirror.ctapp.failures import partial_reasons
 
-        reasons = partial_reasons(provenance_doc, labels_doc, json.loads(analysis_file.read_text(encoding="utf-8")))
+        reasons = partial_reasons(provenance_doc, labels_doc)
         m["processing"].update(partial=bool(reasons), partial_reasons=reasons)
         m.setdefault("study", {"study_date": None, "series_description": "Uploaded CT", "study_hash": job[:12]})
         _write_json(res / "manifest.json", m)

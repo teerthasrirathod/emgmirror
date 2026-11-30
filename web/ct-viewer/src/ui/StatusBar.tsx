@@ -18,26 +18,21 @@ interface Props {
 
 const MAX_NAMES = 8
 
-/** Visible notice for a partial run (``processing.partial``), built only from the reasons the server reported. */
+/** Visible notice for a partial run (``processing.partial``): the anatomy models that were unavailable or failed,
+ *  built only from the reasons the server reported. */
 export function PartialNotice({ processing }: { processing?: ProcessingSummary }) {
   if (!processing?.partial) return null
-  const reasons = processing.partial_reasons ?? []
-  const models = reasons.filter((r) => r.code.startsWith('model_'))
-  const others = reasons.filter((r) => !r.code.startsWith('model_'))
+  const models = (processing.partial_reasons ?? []).filter((r) => r.code.startsWith('model_'))
+  if (!models.length) return null
   const names = [...new Set(models.flatMap((r) => r.structures ?? []))]
   return (
     <div className="partial-notice" role="note" data-testid="partial-notice">
-      {models.length > 0 && (
-        <p>
-          <strong>{COPY.partialTitle((processing.profile ?? 'skeletal') === 'skeletal')}</strong>{' '}
-          {names.length
-            ? `${names.slice(0, MAX_NAMES).join(', ')}${names.length > MAX_NAMES ? `, ${COPY.partialMore(names.length - MAX_NAMES)}` : ''}.`
-            : models.map((r) => r.message).join(' ')}
-        </p>
-      )}
-      {others.map((r) => (
-        <p key={r.code}>{r.message}</p>
-      ))}
+      <p>
+        <strong>{COPY.partialTitle((processing.profile ?? 'skeletal') === 'skeletal')}</strong>{' '}
+        {names.length
+          ? `${names.slice(0, MAX_NAMES).join(', ')}${names.length > MAX_NAMES ? `, ${COPY.partialMore(names.length - MAX_NAMES)}` : ''}.`
+          : models.map((r) => r.message).join(' ')}
+      </p>
     </div>
   )
 }
