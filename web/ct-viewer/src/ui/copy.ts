@@ -114,6 +114,18 @@ export const COPY = {
   modelPendingStep: { preview_ready: 'Starting', segmenting: 'Finding bones, organs and vessels', 'building 3D': 'Building the 3D model' } as Record<string, string>,
   modelFailed: 'The 3D model could not be built.',
   modelFailedNote: 'The 3D volume and the CT slices of your scan are still available.',
+  // failed jobs (ANN-29): the server's message is shown as is; only "input_refused" is about the scan
+  jobFailedTitle: 'Processing stopped',
+  jobRefusedTitle: 'This scan could not be used',
+  jobSuggested: 'Suggested:',
+  jobRetry: 'Retry',
+  jobRetrying: 'Retrying…',
+  jobUploadDifferent: 'Upload a different series',
+  jobWaiting: 'Working on your scan…',
+  jobWaitingNote: 'The 3D volume opens here as soon as the scan is read. This page updates by itself.',
+  // partial runs: processing.partial_reasons from the manifest
+  partialTitle: (skeletal: boolean) => (skeletal ? 'Some bones were not modelled:' : 'Some structures were not modelled:'),
+  partialMore: (n: number) => `and ${n} more`,
   modelArrived: '3D bone model ready. Open the 3D model tab to see it.',
   modelPendingSidebar: 'Structures appear here when the 3D model is ready.',
 
