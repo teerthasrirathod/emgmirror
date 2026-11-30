@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import NiiVue from '@niivue/niivue/webgl2'
 import { VOLUME_PRESETS, type VolumePresetName } from '../lib/windows'
 import type { ViewPreset } from '../model/ModelView'
+import { lpsToRas, type Vec3 } from '../lib/coords'
 
 // Direct volume rendering of the scan itself (no segmentation): NiiVue's 3D render tile.
 
@@ -42,6 +43,8 @@ export interface VolumeViewProps {
   view: { name: ViewPreset; seq: number }
   zoomSeq: { factor: number; seq: number }
   dark: boolean
+  /** linked position (ANN-28) in LPS mm: shown as NiiVue's 3D crosshair in the render, hidden when null */
+  markerLps?: Vec3 | null
   onStatus: (s: { loading: boolean; error?: string; ms?: number }) => void
 }
 
@@ -139,6 +142,21 @@ export default function VolumeView(p: VolumeViewProps) {
       nv.scaleMultiplier = Math.min(8, Math.max(0.5, nv.scaleMultiplier * p.zoomSeq.factor))
     }
   }, [p.zoomSeq, ready])
+
+  const mk = p.markerLps
+  useEffect(() => {
+    const nv = nvRef.current
+    if (!nv || !ready) return
+    if (mk) {
+      // NiiVue world space is RAS mm; its render tile draws the crosshair as three 3D lines through the point
+      nv.crosshairColor = [0.1, 0.83, 1, 1] as never
+      nv.crosshairWidth = 2
+      nv.setCrosshairPos(lpsToRas(mk))
+    }
+    // read-only test hook: the render crosshair in LPS mm, or null when hidden
+    ;(window as unknown as { __ctvVolumeCrosshair?: unknown }).__ctvVolumeCrosshair = mk ? lpsToRas(nv.getCrosshairPos()) : null
+    nv.is3DCrosshairVisible = !!mk
+  }, [mk, ready])
 
   useEffect(() => {
     const nv = nvRef.current

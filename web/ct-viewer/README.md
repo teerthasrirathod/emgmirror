@@ -87,6 +87,25 @@ uploads send none (the server reads the Modality tag).
 
 Mesh nodes in `combined_web.glb` are matched to structures by node or mesh name (= `id`).
 
+### Linked position (3D model, CT slices, 3D volume)
+
+A click on a mesh surface in the 3D model, or a crosshair move on the slices (click in Point mode, scroll, keys),
+sets one shared position. It is kept in patient **LPS mm** and shown in a small readout (LPS mm to 1 decimal, and
+the voxel index `i, j, k` in the CT grid). Conversions, all in `src/lib/coords.ts`:
+
+- glTF m → LPS mm: the exact inverse of `manifest.lps_to_gltf` applied to the three.js hit point (no pixel guessing).
+- LPS mm ↔ NiiVue world (NIfTI **RAS** mm): `RAS = (-x, -y, z)`. Only the x and y signs flip; origin and scale
+  are shared. NiiVue's `setCrosshairPos` / `getCrosshairPos` and the `locationChange` event are in RAS mm.
+- LPS mm → voxel: `ijk = diag(1/spacing) · D⁻¹ · (p − origin)` with the SimpleITK grid recorded by intake
+  (`intake.canonical_*`, or `preview.json` `grid`). Results without a recorded grid (the public demo) use the
+  NIfTI header of the volume shown on the slices, marked with `*` in the readout.
+
+The model shows a sphere marker at the point; the 3D volume shows NiiVue's 3D crosshair (`is3DCrosshairVisible`).
+The link is switched off, with a plain note, when the result has a 3D model but no valid `lps_to_gltf`, when intake
+records no or non-orthonormal direction cosines, or when the grid is oblique (a direction column whose largest
+component is below 0.98, the rule `emgmirror.ct.dicom` uses; NiiVue draws such grids in voxel order) or carries an
+explicit `oblique: true` flag.
+
 ## Layout
 
 | path | what |
@@ -96,6 +115,7 @@ Mesh nodes in `combined_web.glb` are matched to structures by node or mesh name 
 | `src/model/clip.ts` | cut plane / box geometry in patient terms |
 | `src/slices/SliceView.tsx` | NiiVue: axial / coronal / sagittal / all three, volume rendering, window/level, label overlay |
 | `src/volume/VolumeView.tsx` | NiiVue 3D volume render of the scan itself (3D volume tab): HU presets, cut plane, camera presets |
+| `src/lib/coords.ts`, `src/link/` | linked position: LPS / glTF / RAS / voxel maths, shared state, readout |
 | `src/slices/ObliqueView.tsx` | oblique slice (NiiVue 1.0 has no oblique 2D view) |
 | `src/lib/niftiWorker.ts` | NIfTI fetch + gunzip + half-float conversion in a worker |
 | `src/ui/copy.ts` | all interface text |

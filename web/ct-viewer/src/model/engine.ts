@@ -93,6 +93,9 @@ export class ModelEngine {
     uResolution: { value: new THREE.Vector2(1, 1) },
   }
   private size = new THREE.Vector2(1, 1)
+  // linked-position marker (ANN-28): drawn last, on top of everything, so it stays visible inside bone
+  private markerScene = new THREE.Scene()
+  private marker: THREE.Group | null = null
   private pmrem: THREE.PMREMGenerator
   private envTex: THREE.Texture
   selected = -1
@@ -326,6 +329,31 @@ void main(){
     this.ct.uHasVolume.value = 1
   }
 
+  /** Show the linked-position marker at a glTF point (metres), or hide it with null. */
+  setMarker(p: THREE.Vector3 | null) {
+    if (!p) {
+      if (this.marker) this.marker.visible = false
+      return
+    }
+    if (!this.marker) {
+      const geom = new THREE.SphereGeometry(1, 24, 16)
+      const core = new THREE.Mesh(geom, new THREE.MeshBasicMaterial({ color: 0x19d3ff, depthTest: false, depthWrite: false }))
+      const rim = new THREE.Mesh(geom, new THREE.MeshBasicMaterial({ color: 0x0b1a24, side: THREE.BackSide, depthTest: false, depthWrite: false }))
+      rim.scale.setScalar(1.35)
+      rim.renderOrder = 0
+      core.renderOrder = 1
+      this.marker = new THREE.Group()
+      this.marker.add(rim, core)
+      this.marker.name = 'linked-position-marker'
+      this.markerScene.add(this.marker)
+    }
+    const diag = this.bounds.isEmpty() ? 0.3 : this.bounds.getSize(new THREE.Vector3()).length()
+    this.marker.scale.setScalar(THREE.MathUtils.clamp(diag * 0.006, 0.0015, 0.008))
+    this.marker.position.copy(p)
+    this.marker.visible = true
+    this.marker.updateMatrixWorld(true)
+  }
+
   setWindow(centre: number, width: number) {
     this.ct.uWindow.value.set(centre, width)
   }
@@ -545,6 +573,9 @@ void main(){
     this.outputMat.uniforms.tColor.value = this.rtMain.texture
     this.quad.material = this.outputMat
     this.quad.render(r)
+
+    // 6. linked-position marker on top
+    if (this.marker?.visible) r.render(this.markerScene, cam)
   }
 
   /**
