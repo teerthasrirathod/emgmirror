@@ -49,6 +49,10 @@ export interface ModelViewProps {
   measurePts: THREE.Vector3[]
   onMeasure: (p: THREE.Vector3) => void
   measureEl: React.RefObject<SVGSVGElement | null>
+  /** linked position (ANN-28): a click on a surface reports the hit point in glTF metres */
+  onLocate?: (p: THREE.Vector3) => void
+  /** linked position marker in glTF metres, or null */
+  marker?: [number, number, number] | null
 }
 
 /** Draw the measurement (world units are metres, labels in mm) into the SVG overlay. */
@@ -203,6 +207,13 @@ function Scene(props: ModelViewProps) {
     invalidate()
   }, [props.measurePts, invalidate])
 
+  const mk = props.marker
+  useEffect(() => {
+    if (!engine) return
+    engine.setMarker(mk ? new THREE.Vector3(mk[0], mk[1], mk[2]) : null)
+    invalidate()
+  }, [engine, mk, invalidate])
+
   useEffect(() => {
     if (!engine) return
     engine.setErasures(props.erasures)
@@ -286,6 +297,12 @@ function Scene(props: ModelViewProps) {
     engine.render()
     writeEdgeLabels(propsRef.current.orientEl.current, camera.quaternion)
     drawMeasure(propsRef.current.measureEl.current, propsRef.current.measurePts, camera, size.width, size.height)
+    // read-only test hook: where the linked-position marker is drawn (CSS pixels in the canvas)
+    const m = propsRef.current.marker
+    if (m) {
+      const v = new THREE.Vector3(m[0], m[1], m[2]).project(camera)
+      ;(window as unknown as { __ctvModelMarker?: unknown }).__ctvModelMarker = { gltf: m, x: (v.x * 0.5 + 0.5) * size.width, y: (-v.y * 0.5 + 0.5) * size.height }
+    } else (window as unknown as { __ctvModelMarker?: unknown }).__ctvModelMarker = null
     const pr = pendingReady.current
     if (pr) {
       // report "ready" only once the first full frame has been drawn
@@ -382,7 +399,15 @@ function Scene(props: ModelViewProps) {
             const p = engine.surfacePoint(idx, (ev.clientX - rect.left) * dpr, (ev.clientY - rect.top) * dpr)
             if (p) propsRef.current.onErase(idx, p)
           }
-        } else propsRef.current.onPick(idx)
+        } else {
+          if (idx >= 0 && propsRef.current.onLocate) {
+            const rect = el.getBoundingClientRect()
+            const dpr = gl.getPixelRatio()
+            const p = engine.surfacePoint(idx, (ev.clientX - rect.left) * dpr, (ev.clientY - rect.top) * dpr)
+            if (p) propsRef.current.onLocate(p)
+          }
+          propsRef.current.onPick(idx)
+        }
       }
       down = null
     }

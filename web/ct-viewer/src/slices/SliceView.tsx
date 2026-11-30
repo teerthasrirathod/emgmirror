@@ -3,6 +3,7 @@ import NiiVue from '@niivue/niivue/webgl2'
 import type { Structure } from '../lib/manifest'
 import { WINDOW_PRESETS, type WindowState } from '../lib/windows'
 import { COPY } from '../ui/copy'
+import { gridFromRasAffine, lpsToRas, rasToLps, type Grid, type Vec3 } from '../lib/coords'
 
 export type SliceLayout = 'axial' | 'coronal' | 'sagittal' | 'multi' | 'render'
 
@@ -32,6 +33,12 @@ export interface SliceViewProps {
   onStatus: (s: { loading: boolean; error?: string; ms?: number }) => void
   /** false for non-CT scans (MR): no CT wording */
   ct?: boolean
+  /** linked position (ANN-28) in LPS mm; moved here unless it came from the slices */
+  linkPoint?: { lps: Vec3; source: string; seq: number } | null
+  /** the user moved the crosshair (click, Point drag, scroll, keys): its position in LPS mm */
+  onCrosshair?: (lps: Vec3) => void
+  /** grid of the loaded slice volume (LPS), from its NIfTI header */
+  onGrid?: (g: Grid | null) => void
 }
 
 function labelColormap(structures: Structure[], visible: boolean[]) {
@@ -58,6 +65,10 @@ export default function SliceView(p: SliceViewProps) {
   const labelsRef = useRef<string | null>(null)
   const pRef = useRef(p)
   pRef.current = p
+  /** last crosshair position set from the linked point (RAS mm), to tell it from user moves */
+  const appliedRef = useRef<Vec3 | null>(null)
+  /** time of the last pointer / wheel / key input on the slices: only crosshair moves right after it are the user's */
+  const userRef = useRef(-Infinity)
 
   useEffect(() => {
     let cancelled = false
@@ -104,6 +115,20 @@ export default function SliceView(p: SliceViewProps) {
           const tol = tolerance(pRef.current.ct !== false, w.width)
           if (!finite(cur) || Math.abs(w.centre - cur.centre) > tol || Math.abs(w.width - cur.width) > tol) pRef.current.onWindow({ ...w, preset: 'custom' })
         })
+        // linked position: NiiVue reports the crosshair in RAS mm; only user-driven moves are passed on
+        nv.addEventListener('locationChange', (e) => {
+          const mm = (e as CustomEvent).detail?.mm as number[] | undefined
+          const cb = pRef.current.onCrosshair
+          if (!cb || !mm || mm.length < 3 || performance.now() - userRef.current > 600) return
+          const ras: Vec3 = [mm[0], mm[1], mm[2]]
+          const last = appliedRef.current
+          if (last && Math.hypot(ras[0] - last[0], ras[1] - last[1], ras[2] - last[2]) < 1e-3) return
+          cb(rasToLps(ras))
+        })
+        // read-only test hook: the slice crosshair in LPS mm
+        ;(window as unknown as { __ctvSliceCrosshair?: () => Vec3 }).__ctvSliceCrosshair = () => rasToLps(nv.getCrosshairPos())
+        const hdr = (nv.volumes[0] as unknown as { hdr?: { affine?: number[][]; dims?: number[] } }).hdr
+        pRef.current.onGrid?.(hdr?.affine && hdr.dims ? gridFromRasAffine(hdr.affine, hdr.dims.slice(1, 4)) : null)
         if (!finite(p.window)) {
           const v = nv.volumes[0] as unknown as { calMin: number; calMax: number }
           p.onWindow({ centre: (v.calMin + v.calMax) / 2, width: v.calMax - v.calMin, preset: 'auto' })
@@ -192,8 +217,30 @@ export default function SliceView(p: SliceViewProps) {
     const nv = nvRef.current
     const point = p.focusPointLps
     if (!nv || !ready || !point) return
-    nv.setCrosshairPos([-point[0], -point[1], point[2]])
+    nv.setCrosshairPos(lpsToRas(point))
   }, [p.focusPointLps, ready])
+
+  // linked position from the 3D model: put the crosshair on it (NiiVue works in RAS mm)
+  useEffect(() => {
+    const nv = nvRef.current
+    const lp = p.linkPoint
+    if (!nv || !ready || !lp || lp.source === 'slices') return
+    const ras = lpsToRas(lp.lps)
+    appliedRef.current = ras
+    nv.setCrosshairPos(ras)
+  }, [p.linkPoint, ready])
+
+  useEffect(() => {
+    const c = canvas.current
+    if (!c) return
+    const mark = (e: Event) => {
+      if (e.type === 'pointermove' && !(e as PointerEvent).buttons) return
+      userRef.current = performance.now()
+    }
+    const evs = ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown'] as const
+    evs.forEach((t) => c.addEventListener(t, mark, { passive: true }))
+    return () => evs.forEach((t) => c.removeEventListener(t, mark))
+  }, [])
 
   useEffect(() => {
     const nv = nvRef.current

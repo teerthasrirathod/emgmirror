@@ -93,6 +93,17 @@ export const COPY = {
   sliceHint: 'Drag to adjust contrast, scroll to move through slices, right-drag to move the image.',
   obliqueHint: 'Drag to adjust contrast. Use Tilt and Turn to angle the slice.',
 
+  // linked position between the 3D views and the slices (ANN-28)
+  linkLabel: 'Linked position',
+  linkHint: 'Click the 3D model or the slices to set a point; it is shown in every view.',
+  linkOff: (reason: string) => `Linked position is off: ${reason}`,
+  linkLps: 'LPS mm',
+  linkVoxel: 'Voxel (i, j, k)',
+  linkVoxelOutside: 'outside the scan',
+  linkVoxelUnknown: 'not known',
+  linkVoxelGridSlices: 'grid of the volume shown on the slices',
+  linkClear: 'Clear point',
+
   // 3D volume (direct rendering of the scan, available before the 3D model)
   tabVolume: '3D volume',
   volumeToolbar: '3D volume controls',
