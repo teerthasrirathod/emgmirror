@@ -376,6 +376,8 @@ def normalize_upload(
         modality = hint or modality_mod.DEFAULT_MODALITY
         info["modality_source"] = "client hint" if hint else "default (no modality in volume files)"
     modality_mod.annotate_intake(info, modality, output)
+    from emgmirror.ctapp import hu_check  # ANN-61: HU offset check (CT); refusal raises after recording
+    hu_check.apply(info, output, job_dir)
 
     (job_dir / "intake.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
     return info

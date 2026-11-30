@@ -166,6 +166,8 @@ export interface Preview {
   grid?: Record<string, unknown>
   render_volume?: Record<string, unknown>
   intake?: Record<string, unknown> | null
+  /** Plain-language notices to show next to the images while the model is built (e.g. an HU scale correction). */
+  warnings?: string[]
   study?: StudyInfo
 }
 
@@ -343,7 +345,7 @@ export function scanInfo(m: Manifest | null, p: Preview | null): ScanInfo {
     volumeOnly: !!m && !hasModel(m),
     classification: classificationOf(m?.classification ?? intake?.mr_classification),
     range: ct ? null : hintRange((m?.display_window_hints ?? intake?.display_window_hints) as DisplayWindowHints | undefined),
-    warnings: (m?.warnings ?? []).filter((w): w is string => typeof w === 'string' && !!w.trim()),
+    warnings: ((m ? m.warnings : p?.warnings) ?? []).filter((w): w is string => typeof w === 'string' && !!w.trim()),
   }
 }
 
