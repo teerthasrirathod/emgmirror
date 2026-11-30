@@ -25,7 +25,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "httpx>=0.27"]
+dev = ["pytest>=8.0", "httpx>=0.27", "psutil>=5.9"]
 
 [project.scripts]
 ct3d = "emgmirror.ctapp.server:main"
