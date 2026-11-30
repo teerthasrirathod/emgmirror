@@ -16,6 +16,10 @@ DICOM/NIfTI upload
 
 The scan is viewable before segmentation finishes: right after intake the worker copies the canonical volume to `result/ct.nii.gz`, writes a display-only block-averaged `result/ct_render.nii.gz` and `result/preview.json` (`"stage": "preview"`), and the job status reports `preview.ready` and the step `preview_ready`. The viewer opens it as a direct volume rendering, labelled as rendered from the scan with nothing identified, while segmentation and meshing continue. `result/manifest.json` is written only when the 3D model is complete (`"stage": "complete"`); if segmentation or meshing fails the job reports the failure and the preview stays served.
 
+Large thin-slice studies (ANN-25): intake holds one decoded int16 copy of the volume (measured ~2.3 bytes/voxel for DICOM, ~4 for NIfTI; estimated at 3 and 5), so a 512x512x1500 CT fits the default `CTAPP_MAX_WORKING_BYTES` of 4 GiB. When an axis exceeds 512 voxels the worker also writes `result/ct_preview.nii.gz` (and, once segmented, `labels_preview.nii.gz`), block-averaged to at most 512 voxels per axis, for the browser's slice views; `ct.nii.gz` stays at full resolution for segmentation and download.
+
+Uploads with several series or volumes: after the last upload part, `GET /api/jobs/{job}/series` lists the DICOM series (number, description, kernel, slice thickness/spacing, matrix, slice count, modality, usability, problems) or the volume files of a ZIP, with `default` (the automatic choice) and `selectable` (more than one usable candidate). `POST /api/jobs/{job}/start?series=<id>` overrides the default; `intake.json` records `selection: "user"` or `"auto"` and `selected_candidate`. The upload page shows the list when `selectable` is true.
+
 The active local entrypoint is `ct3d` (Python module: `emgmirror.ctapp.server`). The hosted container is defined in `deploy/ctapp/`. The older threshold-driven local builder and embedded CT page have been removed so there is one user-facing CT build path. Shared DICOM, geometry validation, and mesh benchmark helpers remain under `src/emgmirror/ct/` while the current pipeline uses them.
 
 ## Interpretation boundary
