@@ -497,7 +497,12 @@ def _write_canonical(image: sitk.Image, output: Path, info: dict) -> dict:
     """Write the canonical NIfTI from the decoded image and record its geometry from the written header.
 
     The header is read back without pixels, so intake never holds a second full-volume copy.
+    The HU check (ANN-61) measures the in-memory image here (zero-copy view, strided subsample) so it never has
+    to read the volume back; ``hu_check.apply`` uses this result and rewrites the file only to correct an offset.
     """
+    from emgmirror.ctapp import hu_check
+
+    info["_hu_precheck"] = hu_check.check(image, dicom=info.get("adapter") == "dicom-series")
     sitk.WriteImage(image, str(output), True)
     reader = sitk.ImageFileReader()
     reader.SetFileName(str(output))
@@ -712,6 +717,8 @@ def normalize_upload(
         modality = hint or modality_mod.DEFAULT_MODALITY
         info["modality_source"] = "client hint" if hint else "default (no modality in volume files)"
     modality_mod.annotate_intake(info, modality, output)
+    from emgmirror.ctapp import hu_check  # ANN-61: HU offset check (CT); refusal raises after recording
+    hu_check.apply(info, output, job_dir)
 
     (job_dir / "intake.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
     return info

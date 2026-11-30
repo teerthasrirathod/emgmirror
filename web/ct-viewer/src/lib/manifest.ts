@@ -38,12 +38,23 @@ export interface StudyInfo {
 }
 
 /** Sanitized execution summary. It reports work performed, not complete anatomy coverage. */
+export interface PartialReason {
+  code: 'model_unavailable' | 'model_failed' | string
+  source?: string
+  /** display names of the catalog anatomy whose scheduled model did not complete */
+  structures?: string[]
+  message: string
+}
+
 export interface ProcessingSummary {
   profile?: string
   detected_regions?: Record<string, number>
   planned_regions?: Record<string, number>
   planned_models?: string[]
   model_runs?: Array<{ source: string; status: string; seconds?: number }>
+  /** true when some scheduled work did not run or failed; the reasons say what */
+  partial?: boolean
+  partial_reasons?: PartialReason[]
   anatomy_coverage?: Array<{
     anatomy_id: string
     label_id: number
@@ -156,14 +167,24 @@ export interface Preview {
   grid?: Record<string, unknown>
   render_volume?: Record<string, unknown>
   intake?: Record<string, unknown> | null
+  /** Plain-language notices to show next to the images while the model is built (e.g. an HU scale correction). */
+  warnings?: string[]
   study?: StudyInfo
 }
 
 /** `GET /api/jobs/{job}` as the viewer uses it. */
+/** Failure classes reported by the server (``ctapp/failures.py``). Only ``input_refused`` is about the scan. */
+export type ErrorClass = 'input_refused' | 'out_of_memory' | 'timeout' | 'model_unavailable' | 'internal'
+
 export interface JobStatus {
   state: 'uploading' | 'queued' | 'running' | 'done' | 'failed'
   step: string
   error?: string
+  error_class?: ErrorClass
+  /** suggested next step, e.g. "Retry later, or upload a smaller series." */
+  action?: string | null
+  /** false when retrying the same upload gives the same answer (refused input) */
+  retryable?: boolean
   preview?: { ready: boolean; file: string; url: string; seconds?: number }
 }
 
@@ -266,6 +287,15 @@ export function validJob(job: string | null): string | null {
   return job && /^[0-9a-f]{24}$/.test(job) ? job : null
 }
 
+/** Re-queue a failed job from its stored upload (``POST /api/jobs/{job}/retry``). */
+export async function retryJob(job: string): Promise<void> {
+  const r = await fetch(`/api/jobs/${job}/retry`, { method: 'POST' })
+  if (!r.ok) {
+    const j = await r.json().catch(() => ({}))
+    throw new Error(j.detail || `Retry failed (HTTP ${r.status}).`)
+  }
+}
+
 export async function loadJob(job: string): Promise<JobStatus | null> {
   const r = await fetch(`/api/jobs/${job}`, { cache: 'no-store' })
   if (r.status === 404) return null
@@ -316,7 +346,7 @@ export function scanInfo(m: Manifest | null, p: Preview | null): ScanInfo {
     volumeOnly: !!m && !hasModel(m),
     classification: classificationOf(m?.classification ?? intake?.mr_classification),
     range: ct ? null : hintRange((m?.display_window_hints ?? intake?.display_window_hints) as DisplayWindowHints | undefined),
-    warnings: (m?.warnings ?? []).filter((w): w is string => typeof w === 'string' && !!w.trim()),
+    warnings: ((m ? m.warnings : p?.warnings) ?? []).filter((w): w is string => typeof w === 'string' && !!w.trim()),
   }
 }
 

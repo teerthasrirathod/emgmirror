@@ -19,6 +19,7 @@ import { builtAssets, offlineUrls, registerSW, saveOffline } from './lib/offline
 import { isApproved, loadRecord, saveRecord, versionOf, type AuditEvent, type Edit, type ReviewRecord, type Reviewer } from './review/review'
 import ReviewPanel from './review/ReviewPanel'
 import StatusBar from './ui/StatusBar'
+import JobFailed from './ui/JobFailed'
 import ProcessingReport from './ui/ProcessingReport'
 import FindingsPanel from './ui/FindingsPanel'
 import OrientationMarkers from './ui/OrientationMarkers'
@@ -59,6 +60,7 @@ export default function App() {
   const [jobStatus, setJobStatus] = useState<JobStatus | null>(null)
   const [preview, setPreview] = useState<Preview | null>(null)
   const manifestLoading = useRef(false)
+  const previewLoading = useRef(false)
   const [volumeOpened, setVolumeOpened] = useState(false)
   const [volPreset, setVolPreset] = useState<VolumePresetName>('bone')
   const [volClip, setVolClip] = useState<VolumeClip>({ on: false, depth: 0, azimuth: 180, elevation: 0 })
@@ -201,6 +203,8 @@ export default function App() {
           setVolumeOpened(true)
         }
       } catch (e) {
+        // a job without a preview yet (queued, running, or failed early) is shown by the job panel, not as an error
+        if (st && st.state !== 'done') return
         const err = (manifestError ?? e) as Error
         if (live) setError(String(err?.message ?? err))
       }
@@ -213,9 +217,9 @@ export default function App() {
 
   // follow the job until the 3D model is ready (or failed), then add it without reloading the page
   useEffect(() => {
-    if (!job || manifest || !preview || jobStatus?.state === 'failed') return
-    if (jobStatus?.state === 'done') {
-      if (manifestLoading.current) return
+    if (!job || manifest || !jobStatus || jobStatus.state === 'failed') return
+    if (jobStatus.state === 'done') {
+      if (!preview || manifestLoading.current) return
       manifestLoading.current = true
       loadManifest(base)
         .then((m) => {
@@ -232,6 +236,29 @@ export default function App() {
     }, 5000)
     return () => clearInterval(t)
   }, [job, manifest, preview, jobStatus, base, applyManifest])
+
+  // a job polled without a preview (opened while queued, or after a retry): open the preview once it is published
+  useEffect(() => {
+    if (!job || manifest || preview || !jobStatus?.preview?.ready || previewLoading.current) return
+    previewLoading.current = true
+    loadPreview(base)
+      .then((p) => {
+        setPreview(p)
+        if (scanInfo(null, p).classification === '2d_multislice') {
+          setTab('slices')
+          setSlicesOpened(true)
+        } else {
+          setTab('volume')
+          setVolumeOpened(true)
+        }
+      })
+      .catch(() => {
+        previewLoading.current = false
+      })
+  }, [job, manifest, preview, jobStatus, base])
+
+  // the server removed the failed attempt's outputs: start the page again on the re-queued job
+  const onRetried = useCallback(() => location.reload(), [])
 
   useEffect(() => {
     void registerSW()
@@ -429,6 +456,8 @@ export default function App() {
   const noModel = scan.volumeOnly || (!manifest && !!preview && !scan.ct)
   const fromUpload = !!job || base.startsWith('/results/')
   const modelFailed = !manifest && !noModel && jobStatus?.state === 'failed'
+  // an upload job with nothing to show yet: waiting for the scan to be read, or failed before that
+  const jobOnly = !!job && !manifest && !preview && !!jobStatus && jobStatus.state !== 'done'
   // volume-only results have no labels unless the manifest lists them
   const labelsFile = manifest ? (manifest.volumes?.labels_preview ?? manifest.volumes?.labels ?? (scan.volumeOnly ? null : 'labels.nii.gz')) : null
   const labelsUrl = labelsFile ? join(base, labelsFile) : null
@@ -500,6 +529,7 @@ export default function App() {
         reference={reference}
         offline={{ online, savedAt }}
         onOpenReview={reference ? undefined : () => setReviewOpen(true)}
+        processing={manifest?.processing}
       />
       <header className="topbar">
         <div className="brand">
@@ -767,14 +797,11 @@ export default function App() {
             {!manifest && preview && !noModel && (
               <div className={`model-pending ${modelFailed ? 'failed' : ''}`} role="status" aria-live="polite" data-testid="model-pending">
                 {!modelFailed && <span className="spinner" aria-hidden="true" />}
-                <p className="mp-title">{modelFailed ? COPY.modelFailed : COPY.modelPending}</p>
-                {modelFailed ? (
-                  <p>
-                    {jobStatus?.error ? `${jobStatus.error} ` : ''}
-                    {COPY.modelFailedNote}
-                  </p>
+                {modelFailed && job && jobStatus ? (
+                  <JobFailed job={job} status={jobStatus} title={COPY.modelFailed} note={COPY.modelFailedNote} onRetried={onRetried} />
                 ) : (
                   <>
+                    <p className="mp-title">{COPY.modelPending}</p>
                     {jobStatus?.step && COPY.modelPendingStep[jobStatus.step] && <p className="mp-step">{COPY.modelPendingStep[jobStatus.step]}</p>}
                     <p>{COPY.modelPendingNote}</p>
                   </>
@@ -787,6 +814,20 @@ export default function App() {
                 >
                   {COPY.tabVolume}
                 </button>
+              </div>
+            )}
+            {jobOnly && job && jobStatus && (
+              <div className={`model-pending ${jobStatus.state === 'failed' ? 'failed' : ''}`} role="status" aria-live="polite" data-testid="job-state">
+                {jobStatus.state === 'failed' ? (
+                  <JobFailed job={job} status={jobStatus} onRetried={onRetried} />
+                ) : (
+                  <>
+                    <span className="spinner" aria-hidden="true" />
+                    <p className="mp-title">{COPY.jobWaiting}</p>
+                    {COPY.modelPendingStep[jobStatus.step] && <p className="mp-step">{COPY.modelPendingStep[jobStatus.step]}</p>}
+                    <p>{COPY.jobWaitingNote}</p>
+                  </>
+                )}
               </div>
             )}
             {hovered && hover.index !== selected && !reference && (
