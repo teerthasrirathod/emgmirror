@@ -1,5 +1,5 @@
-import sys
 import os
+import sys
 import pytest
 
 from scripts.pipeline_benchmark import StageTracker, monitor

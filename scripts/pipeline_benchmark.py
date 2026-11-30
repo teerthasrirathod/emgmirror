@@ -241,8 +241,8 @@ def run_subject(data_dir: Path, subject: str, device: str, profile: str,
             "unavailable_skeletal_tasks": unavailable,
             "total_wall_time_s": elapsed,
             "process_tree_peak_rss_bytes": peak_rss,
-        "rss_sampling_interval_s": 0.2,
-        "rss_scope": "worker process and descendants, sampled with psutil",
+            "rss_sampling_interval_s": 0.2,
+            "rss_scope": "worker process and descendants, sampled with psutil",
             "stages": stages,
         }
 
