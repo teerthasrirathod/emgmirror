@@ -115,14 +115,15 @@ def test_preview_is_published_before_segmentation(job_dir, monkeypatch):
 
 def test_segmentation_failure_keeps_preview_served(job_dir, monkeypatch):
     def fake_run(cmd, job, d, ok_if=None, env=None):
-        raise RuntimeError("Processing failed. Try a thinner-slice CT series.")
+        raise RuntimeError("segmentation crashed")
 
     monkeypatch.setattr(server, "_run", fake_run)
     server._process(JOB)
 
     st = _status(job_dir)
     assert st["state"] == "failed"
-    assert "thinner-slice" in st["error"]
+    # an unrecognised failure is ours, never the scan's (ANN-29)
+    assert st["error_class"] == "internal" and JOB in st["error"]
     assert st["preview"]["ready"] is True
 
     client = TestClient(server.app)
@@ -175,6 +176,9 @@ def test_success_extends_preview_into_full_manifest(job_dir, monkeypatch):
     assert m["intake"] == {"adapter": "synthetic"}
     assert m["processing"]["geometry"]["viewer_volume"] == "ct.nii.gz"
     assert m["analysis"] == {"file": "analysis.json"}
+    # no finding-analysis adapter ran: the run is flagged partial (ANN-29)
+    assert m["processing"]["partial"] is True
+    assert [r["code"] for r in m["processing"]["partial_reasons"]] == ["analysis_not_scheduled"]
     assert m["study"]["study_hash"] == JOB[:12]
     # ... with additive keys
     assert m["stage"] == "complete" and m["modality"] == "CT"
