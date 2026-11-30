@@ -14,14 +14,14 @@ const manifest = { ...JSON.parse(fs.readFileSync(path.join(DEMO, 'manifest.json'
 // requests made through the viewer's service worker would bypass the stubs
 test.use({ serviceWorkers: 'block' })
 
-async function stub(page: Page, status: Record<string, unknown>) {
+async function stub(page: Page, status: Record<string, unknown>, previewDoc: Record<string, unknown> = preview, manifestDoc: Record<string, unknown> = manifest) {
   const state = { status }
   await page.route(`**/api/jobs/${JOB}`, (r) => r.fulfill({ json: state.status }))
   const files: Record<string, string> = { 'ct.nii.gz': 'ct_preview.nii.gz', 'labels.nii.gz': 'labels_preview.nii.gz', 'combined_web.glb': 'combined_web.glb' }
   await page.route((url) => url.pathname.startsWith('/r/'), (r) => {
     const name = new URL(r.request().url()).pathname.split('/').pop()!
-    if (name === 'preview.json') return r.fulfill({ json: preview })
-    if (name === 'manifest.json') return state.status.state === 'done' ? r.fulfill({ json: manifest }) : r.fulfill({ status: 404, body: '' })
+    if (name === 'preview.json') return r.fulfill({ json: previewDoc })
+    if (name === 'manifest.json') return state.status.state === 'done' ? r.fulfill({ json: manifestDoc }) : r.fulfill({ status: 404, body: '' })
     if (files[name]) return r.fulfill({ path: path.join(DEMO, files[name]) })
     return r.fulfill({ status: 404, body: '' })
   })
@@ -65,4 +65,15 @@ test('failed segmentation keeps the volume and slices usable', async ({ page }) 
   await expect(page.getByTestId('model-pending')).toContainText('thinner-slice')
   await page.getByRole('tab', { name: 'CT slices' }).click()
   await expect(page.getByTestId('slice-canvas').locator('canvas')).toBeVisible()
+})
+
+// ANN-61: a scan stored as HU + 1000 is corrected at intake; the notice shows from the preview on and stays
+test('HU scale correction notice shows on the preview and the final result', async ({ page }) => {
+  const notice = "This scan's intensity scale was adjusted to standard CT units."
+  const state = await stub(page, running, { ...preview, warnings: [notice] }, { ...manifest, warnings: [notice] })
+  await page.waitForFunction(() => (window as unknown as { __ctvVolume?: unknown }).__ctvVolume, null, { timeout: 60_000 })
+  await expect(page.locator('.volume-view').getByTestId('scan-warnings')).toHaveText(notice)
+  state.status = { ...running, state: 'done', step: 'done' }
+  await expect(page.getByText(/143 of 143 shown/)).toBeVisible({ timeout: 30_000 })
+  await expect(page.locator('.volume-view').getByTestId('scan-warnings')).toHaveText(notice)
 })

@@ -186,7 +186,9 @@ def _write_preview(job: str, d: Path, ct: Path, t0: float, modality: str = "CT")
         reader = sitk.ImageFileReader()
         reader.SetFileName(str(ct))
         reader.ReadImageInformation()
+        from emgmirror.ctapp.hu_check import notices
         intake_file = d / "intake.json"
+        intake = json.loads(intake_file.read_text(encoding="utf-8")) if intake_file.exists() else None
         doc = {
             "version": 1,
             "stage": "preview",
@@ -194,7 +196,8 @@ def _write_preview(job: str, d: Path, ct: Path, t0: float, modality: str = "CT")
             "volumes": {"ct": "ct.nii.gz", "ct_render": "ct_render.nii.gz"},
             "grid": _grid(reader),
             "render_volume": render,
-            "intake": json.loads(intake_file.read_text(encoding="utf-8")) if intake_file.exists() else None,
+            "intake": intake,
+            "warnings": notices(intake),
             "study": {"study_date": None, "series_description": f"Uploaded {modality}", "study_hash": job[:12]},
         }
         _write_json(res / PREVIEW_FILE, doc)
@@ -344,6 +347,10 @@ def _process(job: str) -> None:
         intake_file = d / "intake.json"
         if intake_file.exists():
             m["intake"] = json.loads(intake_file.read_text(encoding="utf-8"))
+            from emgmirror.ctapp.hu_check import notices
+            extra = [n for n in notices(m["intake"]) if n not in m.get("warnings", [])]
+            if extra:  # ANN-61: plain notices the viewer shows next to the images
+                m["warnings"] = [*m.get("warnings", []), *extra]
         labels_doc = json.loads((seg / "labels.json").read_text(encoding="utf-8"))
         provenance_doc = json.loads((seg / "provenance.json").read_text(encoding="utf-8"))
         plan = provenance_doc.get("plan", {})
