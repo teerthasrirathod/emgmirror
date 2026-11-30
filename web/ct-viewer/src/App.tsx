@@ -23,6 +23,8 @@ import JobFailed from './ui/JobFailed'
 import ProcessingReport from './ui/ProcessingReport'
 import FindingsPanel from './ui/FindingsPanel'
 import OrientationMarkers from './ui/OrientationMarkers'
+import { useLinkedPosition } from './link/useLinkedPosition'
+import PositionReadout from './link/PositionReadout'
 
 const ModelView = lazy(() => import('./model/ModelView'))
 const SliceView = lazy(() => import('./slices/SliceView'))
@@ -450,6 +452,7 @@ export default function App() {
     : (preview?.volumes ?? null)
   const renderUrl = renderVols ? join(base, renderVols.ct_render ?? renderVols.ct_preview ?? renderVols.ct ?? 'ct.nii.gz') : ''
   const scan = useMemo(() => scanInfo(manifest, preview), [manifest, preview])
+  const link = useLinkedPosition(manifest, preview)
   const volumeIsCT = scan.ct
   const modelOk = hasModel(manifest)
   // no model will come: a volume-only result, or a non-CT scan still in preview
@@ -764,10 +767,13 @@ export default function App() {
                   measurePts={measurePts}
                   onMeasure={(p) => setMeasurePts((prev) => (prev.length >= 2 ? [p] : [...prev, p]))}
                   measureEl={measureRef}
+                  onLocate={link.enabled ? (pt) => link.fromModel([pt.x, pt.y, pt.z]) : undefined}
+                  marker={link.gltf}
                 />
               </Suspense>
             )}
             <OrientationMarkers ref={orientRef} />
+            {modelOk && modelReady && <PositionReadout link={link} />}
             <svg ref={measureRef} className="measure-layer" aria-hidden={measurePts.length === 0} />
             {measuring && measurePts.length === 2 && (
               <p className="sr-only" role="status">
@@ -942,6 +948,7 @@ export default function App() {
                   view={volView}
                   zoomSeq={volZoom}
                   dark={dark}
+                  markerLps={link.point?.lps ?? null}
                   onStatus={onVolumeStatus}
                 />
               </Suspense>
@@ -962,6 +969,7 @@ export default function App() {
               </div>
             )}
             <p className="slice-hint">{COPY.volumeHint}</p>
+            <PositionReadout link={link} />
           </div>
         </section>
 
@@ -1030,6 +1038,9 @@ export default function App() {
                   focusPointLps={findingFocus}
                   onStatus={setSliceStatus}
                   ct={volumeIsCT}
+                  linkPoint={link.point}
+                  onCrosshair={link.fromSlices}
+                  onGrid={link.setSliceGrid}
                 />
               </Suspense>
             )}
@@ -1051,6 +1062,7 @@ export default function App() {
               </div>
             )}
             <p className="slice-hint">{sliceMode === 'oblique' ? COPY.obliqueHint : COPY.sliceHint}</p>
+            {sliceMode !== 'oblique' && <PositionReadout link={link} />}
           </div>
         </section>
       </main>
