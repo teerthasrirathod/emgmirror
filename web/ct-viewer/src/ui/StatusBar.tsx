@@ -1,6 +1,6 @@
 import { LABEL_STATUS } from '../lib/build'
 import { short } from '../lib/hash'
-import type { StudyInfo } from '../lib/manifest'
+import type { ProcessingSummary, StudyInfo } from '../lib/manifest'
 import type { Approval } from '../review/review'
 import { COPY } from './copy'
 
@@ -12,6 +12,34 @@ interface Props {
   reference: boolean
   offline: { online: boolean; savedAt: string | null }
   onOpenReview?: () => void
+  /** the result's processing summary: a partial run shows a notice of what was not done */
+  processing?: ProcessingSummary
+}
+
+const MAX_NAMES = 8
+
+/** Visible notice for a partial run (``processing.partial``), built only from the reasons the server reported. */
+export function PartialNotice({ processing }: { processing?: ProcessingSummary }) {
+  if (!processing?.partial) return null
+  const reasons = processing.partial_reasons ?? []
+  const models = reasons.filter((r) => r.code.startsWith('model_'))
+  const others = reasons.filter((r) => !r.code.startsWith('model_'))
+  const names = [...new Set(models.flatMap((r) => r.structures ?? []))]
+  return (
+    <div className="partial-notice" role="note" data-testid="partial-notice">
+      {models.length > 0 && (
+        <p>
+          <strong>{COPY.partialTitle((processing.profile ?? 'skeletal') === 'skeletal')}</strong>{' '}
+          {names.length
+            ? `${names.slice(0, MAX_NAMES).join(', ')}${names.length > MAX_NAMES ? `, ${COPY.partialMore(names.length - MAX_NAMES)}` : ''}.`
+            : models.map((r) => r.message).join(' ')}
+        </p>
+      )}
+      {others.map((r) => (
+        <p key={r.code}>{r.message}</p>
+      ))}
+    </div>
+  )
 }
 
 export default function StatusBar(p: Props) {
@@ -58,6 +86,7 @@ export default function StatusBar(p: Props) {
           </span>
         )}
       </div>
+      <PartialNotice processing={p.processing} />
       {p.reference && !p.approved && (
         <div className="ref-warning" role="alert">
           {COPY.refNotApproved}

@@ -58,11 +58,12 @@ test('preview opens the 3D volume, then the model arrives without a reload', asy
 })
 
 test('failed segmentation keeps the volume and slices usable', async ({ page }) => {
-  await stub(page, { ...running, state: 'failed', error: 'Processing failed. Try a thinner-slice CT series.' })
+  await stub(page, { ...running, state: 'failed', error: `Something went wrong on our side (reference ${JOB}).`, error_class: 'internal', action: 'Retry later.', retryable: true })
   await page.waitForFunction(() => (window as unknown as { __ctvVolume?: unknown }).__ctvVolume, null, { timeout: 60_000 })
   await page.getByRole('tab', { name: '3D model' }).click()
   await expect(page.getByTestId('model-pending')).toContainText('The 3D model could not be built.')
-  await expect(page.getByTestId('model-pending')).toContainText('thinner-slice')
+  await expect(page.getByTestId('model-pending')).toContainText('went wrong on our side')
+  await expect(page.getByTestId('model-pending')).not.toContainText('thinner-slice')
   await page.getByRole('tab', { name: 'CT slices' }).click()
   await expect(page.getByTestId('slice-canvas').locator('canvas')).toBeVisible()
 })
