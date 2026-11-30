@@ -5,6 +5,7 @@ type Phase =
   | { kind: 'idle' }
   | { kind: 'packing'; files: number }
   | { kind: 'uploading'; pct: number }
+  | { kind: 'choosing'; job: string; listing: SeriesListing; choice: string; starting: boolean }
   | { kind: 'processing'; job: string; step: string; since: number }
   | { kind: 'failed'; message: string }
 
@@ -44,7 +45,77 @@ async function api(method: string, url: string, body?: Blob): Promise<any> {
   throw last instanceof Error ? last : new Error('Upload failed: check your connection and try again.')
 }
 
-/** Upload in 16 MB parts, then start processing. Returns the job id. */
+/** One series (DICOM ZIP) or volume file (ZIP with several volumes) the server can load: `GET /api/jobs/{job}/series`. */
+export interface SeriesCandidate {
+  id: string | null
+  usable: boolean
+  default: boolean
+  problems: string[]
+  // DICOM series
+  series_number?: number
+  description?: string | null
+  kernel?: string | null
+  modality?: string | null
+  rows?: number
+  cols?: number
+  slices?: number
+  slice_thickness_mm?: number | null
+  slice_spacing_mm?: number | null
+  // volume files
+  name?: string
+  dimensions_xyz?: number[]
+  spacing_mm_xyz?: number[]
+  looks_like_mask?: boolean
+}
+
+export interface SeriesListing {
+  kind: 'dicom' | 'volumes' | 'volume'
+  /** more than one usable candidate: the user may choose */
+  selectable: boolean
+  default: string | null
+  default_reason?: string | null
+  error?: string | null
+  candidates: SeriesCandidate[]
+}
+
+const mm = (v: number | null | undefined) => (typeof v === 'number' ? `${+v.toFixed(2)} mm` : null)
+
+/** Short title and detail line for one candidate. */
+export function describeCandidate(c: SeriesCandidate): { title: string; detail: string } {
+  if (c.series_number !== undefined) {
+    const title = [`Series ${c.series_number}`, c.description].filter(Boolean).join(' · ')
+    const detail = [
+      c.modality,
+      c.slices !== undefined ? `${c.slices} slices` : null,
+      mm(c.slice_thickness_mm ?? c.slice_spacing_mm),
+      c.cols && c.rows ? `${c.cols}×${c.rows}` : null,
+      c.kernel ? `kernel ${c.kernel}` : null,
+    ]
+    return { title, detail: detail.filter(Boolean).join(' · ') }
+  }
+  const detail = [
+    c.dimensions_xyz?.join('×'),
+    c.spacing_mm_xyz ? `${c.spacing_mm_xyz.map((v) => +v.toFixed(2)).join('×')} mm` : null,
+    c.looks_like_mask ? 'looks like a mask or label file' : null,
+  ]
+  return { title: c.name ?? c.id ?? 'Volume', detail: detail.filter(Boolean).join(' · ') }
+}
+
+/** The series listing of an uploaded ZIP; null when the server has none (processing then picks automatically). */
+async function loadSeries(job: string): Promise<SeriesListing | null> {
+  const r = await fetch(`/api/jobs/${job}/series`)
+  const j = await r.json().catch(() => ({}))
+  if (r.status === 422) throw new Error(j.detail || 'The scan could not be read.')
+  return r.ok && Array.isArray(j.candidates) ? (j as SeriesListing) : null
+}
+
+async function startJob(job: string, series?: string): Promise<void> {
+  const q = new URLSearchParams()
+  if (series) q.set('series', series)
+  await api('POST', `/api/jobs/${job}/start${series ? `?${q}` : ''}`)
+}
+
+/** Upload in 16 MB parts. Returns the job id; processing starts with `startJob`. */
 async function upload(blob: Blob, name: string, onPct: (p: number) => void, modality?: UploadModality): Promise<string> {
   const q = new URLSearchParams({ name })
   if (modality) q.set('modality', modality)
@@ -59,7 +130,6 @@ async function upload(blob: Blob, name: string, onPct: (p: number) => void, moda
     }
     onPct(Math.round(((n + 1) / parts) * 100))
   }
-  await api('POST', `/api/jobs/${job}/start`)
   return job
 }
 
@@ -133,13 +203,39 @@ export default function UploadHome() {
       }
       setPhase({ kind: 'uploading', pct: 0 })
       const job = await upload(blob, name, (pct) => setPhase({ kind: 'uploading', pct }), needsModality(files) ? modality : undefined)
+      // a ZIP may hold several series (or volumes): when there is a choice, ask before processing
+      const listing = /\.zip$/i.test(name) ? await loadSeries(job) : null
+      if (listing?.selectable) {
+        const usable = listing.candidates.filter((c) => c.usable && c.id !== null)
+        setPhase({ kind: 'choosing', job, listing, choice: listing.default ?? usable[0]?.id ?? '', starting: false })
+        return
+      }
+      await startJob(job)
       setPhase({ kind: 'processing', job, step: 'received', since: Date.now() })
     } catch (e) {
       setPhase({ kind: 'failed', message: (e as Error).message })
     }
   }
 
-  const busy = phase.kind === 'packing' || phase.kind === 'uploading' || phase.kind === 'processing'
+  async function confirmChoice() {
+    if (phase.kind !== 'choosing' || phase.starting) return
+    const { job, listing, choice } = phase
+    setPhase({ ...phase, starting: true })
+    try {
+      await startJob(job, choice === listing.default ? undefined : choice)
+      setPhase({ kind: 'processing', job, step: 'received', since: Date.now() })
+    } catch (e) {
+      setPhase({ kind: 'failed', message: (e as Error).message })
+    }
+  }
+
+  function cancelChoice() {
+    if (phase.kind !== 'choosing') return
+    void fetch(`/api/jobs/${phase.job}`, { method: 'DELETE' }).catch(() => undefined)
+    setPhase({ kind: 'idle' })
+  }
+
+  const busy = phase.kind === 'packing' || phase.kind === 'uploading' || phase.kind === 'processing' || phase.kind === 'choosing'
   const elapsed = phase.kind === 'processing' ? Math.floor((Date.now() - phase.since) / 1000) : 0
 
   return (
@@ -219,6 +315,16 @@ export default function UploadHome() {
 
         {phase.kind === 'packing' && <Progress title={`Preparing ${phase.files} files`} />}
         {phase.kind === 'uploading' && <Progress title="Uploading" pct={phase.pct} />}
+        {phase.kind === 'choosing' && (
+          <SeriesPicker
+            listing={phase.listing}
+            choice={phase.choice}
+            starting={phase.starting}
+            onChoose={(choice) => setPhase({ ...phase, choice })}
+            onConfirm={() => void confirmChoice()}
+            onCancel={cancelChoice}
+          />
+        )}
         {phase.kind === 'processing' && (
           <div className="progress-card" role="status" aria-live="polite">
             <p className="pc-title">Working on your scan</p>
@@ -249,6 +355,66 @@ export default function UploadHome() {
           </div>
         )}
       </main>
+    </div>
+  )
+}
+
+function SeriesPicker(p: {
+  listing: SeriesListing
+  choice: string
+  starting: boolean
+  onChoose: (id: string) => void
+  onConfirm: () => void
+  onCancel: () => void
+}) {
+  const usable = p.listing.candidates.filter((c) => c.usable && c.id !== null)
+  const other = p.listing.candidates.filter((c) => !(c.usable && c.id !== null))
+  const what = p.listing.kind === 'dicom' ? 'series' : 'volumes'
+  return (
+    <div className="progress-card series-picker" data-testid="series-picker">
+      <p className="pc-title" id="series-picker-title">
+        This upload has {usable.length} {what === 'series' ? 'series' : 'volumes'} that can be processed. Choose one.
+      </p>
+      <p className="pc-note series-hint">The recommended one is selected. Thin slices give the most detailed 3D model.</p>
+      <div className="series-list" role="radiogroup" aria-labelledby="series-picker-title">
+        {usable.map((c) => {
+          const { title, detail } = describeCandidate(c)
+          return (
+            <label key={c.id} className={`series-option ${p.choice === c.id ? 'on' : ''}`}>
+              <input type="radio" name="series" value={c.id!} checked={p.choice === c.id} disabled={p.starting} onChange={() => p.onChoose(c.id!)} />
+              <span className="series-text">
+                <span className="series-title">
+                  {title}
+                  {c.default && <span className="series-tag">Recommended</span>}
+                </span>
+                <span className="series-detail">{detail}</span>
+              </span>
+            </label>
+          )
+        })}
+      </div>
+      {other.length > 0 && (
+        <details className="series-other">
+          <summary>
+            {other.length} other {other.length === 1 ? (what === 'series' ? 'series' : 'file') : what === 'series' ? 'series' : 'files'} cannot be processed
+          </summary>
+          <ul>
+            {other.map((c, i) => (
+              <li key={c.id ?? i}>
+                {describeCandidate(c).title}: {c.problems.join('; ') || 'not a 3D volume'}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <div className="drop-actions series-actions">
+        <button className="primary" disabled={!p.choice || p.starting} onClick={p.onConfirm}>
+          {p.starting ? 'Starting…' : 'Process this one'}
+        </button>
+        <button disabled={p.starting} onClick={p.onCancel}>
+          Cancel
+        </button>
+      </div>
     </div>
   )
 }

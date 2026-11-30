@@ -287,7 +287,8 @@ export default function App() {
   // a finer volume for the oblique view, only when asked for
   useEffect(() => {
     if (tab !== 'slices' || sliceMode !== 'oblique' || fullVolume || !manifest) return
-    loadVolume(join(base, manifest.volumes?.ct ?? 'ct.nii.gz'), lowPower ? 256 : 512)
+    // capped at 512 voxels per axis either way: a large scan's display copy saves downloading the full volume
+    loadVolume(join(base, manifest.volumes?.ct_preview ?? manifest.volumes?.ct ?? 'ct.nii.gz'), lowPower ? 256 : 512)
       .then(setFullVolume)
       .catch(() => undefined)
   }, [tab, sliceMode, fullVolume, manifest, base, lowPower])
@@ -414,7 +415,7 @@ export default function App() {
   const visibleList = useMemo(() => effStates.map((s) => s.visible), [effStates])
   const hovered = hover.index >= 0 ? structures[hover.index] : null
   const sel = selected >= 0 ? structures[selected] : null
-  const ctUrl = manifest ? join(base, manifest.volumes?.ct_preview ?? manifest.volumes?.ct ?? 'ct.nii.gz') : preview ? join(base, preview.volumes.ct) : ''
+  const ctUrl = manifest ? join(base, manifest.volumes?.ct_preview ?? manifest.volumes?.ct ?? 'ct.nii.gz') : preview ? join(base, preview.volumes.ct_preview ?? preview.volumes.ct) : ''
   // the 3D volume prefers the display-only block-averaged copy: a fraction of the download and GPU memory
   // (a volume-only manifest does not list the render copy the preview published: keep using it)
   const renderVols: { ct?: string; ct_render?: string; ct_preview?: string } | null = manifest
