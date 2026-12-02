@@ -4,7 +4,9 @@ One process: serves the built viewer, accepts one CT upload per job (NIfTI or a 
 runs the segmentation engine (``emgmirror.ctseg``) and the mesh pipeline (``emgmirror.ctmesh``) in a
 single background worker, and serves the result folder the viewer opens. Right after intake the
 canonical volume is published with ``result/preview.json`` (job step ``preview_ready``) so the viewer can
-show a 3D volume render while segmentation and meshing continue.
+show a 3D volume render while segmentation and meshing continue. On CPU (``CTAPP_DEVICE=cpu``, ``CTAPP_DRAFT``
+not "0") a coarse 3 mm draft bone model is then published in ``result/draft/`` (status ``draft.ready``) before
+the full-quality pass, whose ``result/manifest.json`` supersedes it (ANN-73).
 
 Privacy: the derived NIfTI contains image pixels and physical geometry, not the DICOM headers.
 The original upload package is retained and may still contain identifying DICOM tags. Jobs older
@@ -40,6 +42,12 @@ FAST = os.environ.get("CTAPP_FAST", "0") == "1"
 DEVICE = os.environ.get("CTAPP_DEVICE", "cpu")
 SEGMENTATION_PROFILE = os.environ.get("CTAPP_SEGMENTATION_PROFILE", "skeletal")
 ENABLE_MOOSE = os.environ.get("CTAPP_ENABLE_MOOSE", "1").lower() not in {"0", "false", "no"}
+# ANN-73: on CPU, a coarse bone model (TotalSegmentator ``total`` 3 mm) is published first so the user is not
+# left waiting the 30+ minutes a full-resolution CPU run takes. "0" disables it; it never runs on GPU.
+DRAFT = os.environ.get("CTAPP_DRAFT", "1").lower() not in {"0", "false", "no"}
+DRAFT_DIR = "draft"
+DRAFT_MESH_MM = 3.0
+DRAFT_INFO = {"resolution_mm": 3, "source": "totalsegmentator:total-fast"}
 JOB_ID_CHARS = set("0123456789abcdef")
 
 # Validate the app's fixed pipeline configuration before accepting scans. In skeletal-first mode, a fast
@@ -351,6 +359,107 @@ def _run(cmd: list[str], job: str, d: Path, ok_if: Path | None = None, env: dict
         raise failure
 
 
+MESH_PY = ("import sys; from emgmirror.ctmesh.pipeline import run, PipelineParams; "
+           "run(sys.argv[1], sys.argv[2], sys.argv[3], "
+           "params=PipelineParams(dicom_seg=False, per_structure_files=False))")
+# one thread per mesh worker: the pool already uses the CPUs
+MESH_ENV = {"OMP_NUM_THREADS": "1", "VTK_SMP_MAX_THREADS": "1"}
+
+
+def _draft_enabled() -> bool:
+    """A draft pass only helps where the full pass is slow (CPU) and is not already the fast model."""
+    return DRAFT and DEVICE == "cpu" and not FAST
+
+
+def _move_log_tail(log: Path, mark: int, dst: Path) -> None:
+    """Move what was appended to ``log`` after byte ``mark`` into ``dst``.
+
+    The draft pass writes to the same ``log.txt`` as the final pass (``_run``). Its output is moved aside so
+    a later failure of the final pass is classified (ANN-29) from the final pass's own log tail only.
+    """
+    try:
+        if not log.exists() or log.stat().st_size <= mark:
+            return
+        with log.open("r+b") as fh:
+            fh.seek(mark)
+            tail = fh.read()
+            fh.truncate(mark)
+        with dst.open("ab") as out:
+            out.write(tail)
+    except OSError:
+        pass
+
+
+def _bones_only(seg: Path) -> None:
+    """Keep only bone labels (ontology ``kind == "bone"``) in ``seg/labels.nii.gz`` and ``seg/labels.json``.
+
+    The draft is a bone model: organs, vessels and muscles are left to the full pass, which keeps the draft's
+    meshing time down.
+    """
+    import numpy as np
+    import SimpleITK as sitk
+    from emgmirror.ctseg import ontology
+
+    bone_ids = [lab.id for lab in ontology.by_id().values() if lab.kind == "bone"]
+    img = sitk.ReadImage(str(seg / "labels.nii.gz"))
+    arr = sitk.GetArrayFromImage(img)
+    arr[~np.isin(arr, bone_ids)] = 0
+    out = sitk.GetImageFromArray(arr)
+    out.CopyInformation(img)
+    sitk.WriteImage(out, str(seg / "labels.nii.gz"), True)
+    doc = json.loads((seg / "labels.json").read_text(encoding="utf-8"))
+    keep = set(bone_ids)
+    doc["labels"] = [lab for lab in doc.get("labels", []) if lab.get("id") in keep]
+    (seg / "labels.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _run_draft(job: str, d: Path, ct: Path, t0: float) -> None:
+    """Publish a coarse bone model (``result/draft/``) before the full pass (ANN-73).
+
+    TotalSegmentator ``total`` at 3 mm (profile ``standard`` with ``--fast``, no region subtasks, no MOOSE);
+    its bone labels only are meshed on a 3 mm grid. Writes ``result/draft/manifest.json`` (``stage: "draft"``) and records
+    ``draft: {ready, file, url, seconds}`` in status.json. Any failure is logged and recorded as
+    ``draft: {ready: false, error_class}`` and never fails the job; the final pass runs regardless.
+    """
+    from emgmirror.ctapp.failures import classify_exception
+
+    seg = d / "seg_draft"
+    out = d / "result" / DRAFT_DIR
+    log = d / "log.txt"
+    mark = log.stat().st_size if log.exists() else 0
+    t = time.time()
+    try:
+        _status(d, step="segmenting")
+        cmd = [sys.executable, "-m", "emgmirror.ctseg", "run", "--input", str(ct), "--out", str(seg),
+               "--build", "research", "--profile", "standard", "--fast", "--tasks", "", "--no-moose",
+               "--device", "cpu"]
+        _run(cmd, job, d)
+        seg_s = time.time() - t
+        _bones_only(seg)
+        _resample_labels(seg / "labels.nii.gz", seg / "labels_mesh.nii.gz", mm=DRAFT_MESH_MM)
+        out.mkdir(parents=True, exist_ok=True)
+        # its own ok_if: a draft manifest can never stand in for the final mesher's result/manifest.json
+        _run([sys.executable, "-c", MESH_PY, str(seg / "labels_mesh.nii.gz"), str(out), str(seg / "labels.json")],
+             job, d, ok_if=out / "manifest.json", env=MESH_ENV)
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        m.update(stage="draft", draft=dict(DRAFT_INFO), modality="CT")
+        m.setdefault("study", {"study_date": None, "series_description": "Uploaded CT", "study_hash": job[:12]})
+        _write_json(out / "manifest.json", m)
+        seconds = round(time.time() - t0, 1)
+        _status(d, draft={"ready": True, "file": f"{DRAFT_DIR}/manifest.json", "url": f"/results/{job}/{DRAFT_DIR}/",
+                          "seconds": seconds, "segment_seconds": round(seg_s, 1),
+                          "mesh_seconds": round(time.time() - t - seg_s, 1)})
+        _log(job, f"draft ready in {seconds:.1f}s")
+    except Exception as e:  # noqa: BLE001 - the draft is an enhancement; the full pass still runs
+        failure = classify_exception(e, job)
+        shutil.rmtree(out, ignore_errors=True)  # never leave a half-written draft for the viewer
+        _status(d, draft={"ready": False, "error_class": failure.error_class})
+        _log(job, f"draft failed: {type(e).__name__} ({failure.error_class})")
+    finally:
+        shutil.rmtree(seg, ignore_errors=True)
+        _move_log_tail(log, mark, d / "log_draft.txt")
+
+
 def _process(job: str) -> None:
     d = JOBS / job
     t0 = time.time()
@@ -363,6 +472,8 @@ def _process(job: str) -> None:
         _write_preview(job, d, ct, t0, modality=modality)
         if _finish_non_ct(job, d, ct, t0):
             return
+        if _draft_enabled():
+            _run_draft(job, d, ct, t0)
         _status(d, step="segmenting")
         seg = d / "seg"
         cmd = [sys.executable, "-m", "emgmirror.ctseg", "run", "--input", str(ct), "--out", str(seg),
@@ -377,13 +488,8 @@ def _process(job: str) -> None:
         labels_native = seg / "labels_native.nii.gz"
         labels_to_ct = _labels_to_reference(seg / "labels.nii.gz", ct, labels_native)
         mesh_grid = _resample_labels(labels_native, seg / "labels_mesh.nii.gz")
-        mesh_py = ("import sys; from emgmirror.ctmesh.pipeline import run, PipelineParams; "
-                   "run(sys.argv[1], sys.argv[2], sys.argv[3], "
-                   "params=PipelineParams(dicom_seg=False, per_structure_files=False))")
-        _run([sys.executable, "-c", mesh_py, str(seg / "labels_mesh.nii.gz"), str(res), str(seg / "labels.json")],
-             job, d, ok_if=res / "manifest.json",
-             # one thread per mesh worker: the pool already uses the CPUs
-             env={"OMP_NUM_THREADS": "1", "VTK_SMP_MAX_THREADS": "1"})
+        _run([sys.executable, "-c", MESH_PY, str(seg / "labels_mesh.nii.gz"), str(res), str(seg / "labels.json")],
+             job, d, ok_if=res / "manifest.json", env=MESH_ENV)
         if not (res / "ct.nii.gz").exists():  # normally already published with the preview
             shutil.copy2(ct, res / "ct.nii.gz")
         if labels_to_ct["resampled"]:
@@ -599,9 +705,9 @@ def retry_job(job: str):
     up = next(d.glob("upload.*"), None)
     if up is None or not up.stat().st_size:
         raise HTTPException(410, "The upload is no longer stored. Upload the scan again.")
-    for sub in ("result", "seg", "input_package"):
+    for sub in ("result", "seg", "seg_draft", "input_package"):
         shutil.rmtree(d / sub, ignore_errors=True)
-    for key in ("error", "error_class", "action", "retryable", "preview", "seconds"):
+    for key in ("error", "error_class", "action", "retryable", "preview", "draft", "seconds"):
         st.pop(key, None)
     st.update(state="queued", step="received", retries=retries + 1, updated=time.time())
     tmp = (d / "status.json").with_suffix(".tmp")
