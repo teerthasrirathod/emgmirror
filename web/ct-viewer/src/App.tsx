@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
-import { hasModel, join, loadAnalysis, loadJob, loadManifest, loadPreview, normalise, scanInfo, validJob, type AnalysisResult, type JobStatus, type Manifest, type Preview, type Structure } from './lib/manifest'
+import { hasModel, join, loadAnalysis, meshSource, loadJob, loadManifest, loadPreview, normalise, scanInfo, validJob, type AnalysisResult, type JobStatus, type Manifest, type Preview, type Structure } from './lib/manifest'
 import { loadVolume, type VolumeResult } from './lib/volume'
 import { preset, rangeWindow, VOLUME_PRESETS, WINDOW_PRESETS, type VolumePresetName, type WindowState } from './lib/windows'
 import { DEFAULT_CLIP, type ClipState } from './model/clip'
@@ -458,6 +458,8 @@ export default function App() {
   // no model will come: a volume-only result, or a non-CT scan still in preview
   const noModel = scan.volumeOnly || (!manifest && !!preview && !scan.ct)
   const fromUpload = !!job || base.startsWith('/results/')
+  // footer wording follows where the meshes come from; an upload still in preview will get ours
+  const shapesFrom = manifest ? meshSource(manifest) : preview ? 'pipeline' : 'unknown'
   const modelFailed = !manifest && !noModel && jobStatus?.state === 'failed'
   // an upload job with nothing to show yet: waiting for the scan to be read, or failed before that
   const jobOnly = !!job && !manifest && !preview && !!jobStatus && jobStatus.state !== 'done'
@@ -956,6 +958,7 @@ export default function App() {
             <div className="volume-caption" role="note">
               <strong>{fromUpload ? COPY.volumeSource : COPY.volumeSourceSample}</strong>
               <span>{volumeIsCT ? COPY.volumeSourceNote : COPY.volumeSourceNoteSignal}</span>
+              {volumeIsCT && volPreset === 'metal' && <span data-testid="volume-metal-note">{COPY.volumeMetalNote}</span>}
             </div>
             {volStatus.loading && (
               <div className="loading" role="status">
@@ -1068,17 +1071,17 @@ export default function App() {
       </main>
 
       <footer className="notice">
-        <p>
+        <p data-testid="notice" data-source={shapesFrom}>
           {!volumeIsCT ? (
             <>
               <strong>{COPY.ruoShort}.</strong> {COPY.noticeVolumeOnly}
             </>
           ) : LABEL_STATUS === 'research' ? (
             <>
-              <strong>{COPY.ruoShort}.</strong> {COPY.notice}
+              <strong>{COPY.ruoShort}.</strong> {COPY.noticeFor(shapesFrom)}
             </>
           ) : (
-            COPY.noticeInvestigational
+            COPY.noticeInvestigationalFor(shapesFrom)
           )}
         </p>
         <p className="meta">

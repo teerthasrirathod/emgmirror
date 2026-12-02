@@ -137,7 +137,7 @@ test('volumetric MR opens on the 3D volume, without HU presets or HU wording', a
 
   const text = await allText(page)
   expect(text).not.toMatch(/\bHU\b|Hounsfield/)
-  expect(text).not.toMatch(/Soft tissue|\bBone\b/)
+  expect(text).not.toMatch(/Soft tissue|\bBone\b|Metal/)
   expect(errors).toEqual([])
 })
 
@@ -212,7 +212,7 @@ test('CT preview then complete result is unchanged', async ({ page }) => {
   await page.getByRole('tab', { name: 'CT slices' }).click()
   const contrast = page.locator('.slice-view').getByRole('combobox', { name: 'Contrast' })
   await expect(contrast).toHaveValue('soft')
-  await expect(contrast.locator('option')).toHaveText(['Soft tissue', 'Bone', 'Lung', 'Vessels'])
+  await expect(contrast.locator('option')).toHaveText(['Soft tissue', 'Bone', 'Lung', 'Vessels', 'Metal / hardware'])
 
   state.status = { ...running, state: 'done', step: 'done' }
   await expect(page.getByTestId('model-pending')).toHaveCount(0, { timeout: 30_000 })

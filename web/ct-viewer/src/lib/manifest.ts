@@ -133,7 +133,10 @@ export interface Manifest {
   stage?: 'complete'
   /** Imaging modality of `volumes.ct`; absent means CT. */
   modality?: string
+  /** Free-form provenance. `source.kind` ("pipeline" | "reference") says where the meshes come from, see {@link meshSource}. */
   source?: Record<string, string>
+  /** Set by the S2 mesher (`emgmirror.ctmesh <version>`). */
+  generator?: string
   study?: StudyInfo
   /** Intake adapter and source-to-canonical geometry record, when produced by upload processing. */
   intake?: Record<string, unknown>
@@ -306,6 +309,24 @@ export async function loadJob(job: string): Promise<JobStatus | null> {
 /** True when HU windows apply (CT); results without a modality are CT. */
 export function isCT(modality: string | undefined): boolean {
   return !modality || modality.toUpperCase() === 'CT'
+}
+
+/** Where a result's 3D shapes come from: our segmentation and meshing pipeline, or a reference dataset's own surfaces. */
+export type MeshSourceKind = 'pipeline' | 'reference' | 'unknown'
+
+/**
+ * Mesh provenance for user-facing wording (ANN-26). An explicit `source.kind` wins; otherwise a manifest written
+ * by the S2 mesher (`generator: "emgmirror.ctmesh ..."`) or completed by the upload app (`stage: "complete"`) is
+ * ours, and one that names a source `dataset` is reference data. Anything else is `unknown` (neutral wording).
+ */
+export function meshSource(m: Manifest | null | undefined): MeshSourceKind {
+  if (!m) return 'unknown'
+  const kind = m.source?.kind
+  if (kind === 'pipeline' || kind === 'reference') return kind
+  if (typeof m.generator === 'string' && m.generator.startsWith('emgmirror.')) return 'pipeline'
+  if (m.stage === 'complete') return 'pipeline'
+  if (m.source?.dataset) return 'reference'
+  return 'unknown'
 }
 
 /** True when the result has a 3D model to show. */
