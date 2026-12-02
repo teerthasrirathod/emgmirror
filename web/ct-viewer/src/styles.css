@@ -182,6 +182,8 @@ button.link { border: 0; background: none; color: var(--accent); cursor: pointer
 .file-links a:hover { background: var(--panel-2); }
 .isolate-bar { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--border); border-radius: 999px; padding: 6px 8px 6px 14px; display: flex; align-items: center; gap: 10px; box-shadow: var(--shadow); white-space: nowrap; z-index: 5; }
 
+/* CPU draft bones (ANN-73): stays on screen while the draft model is shown */
+.draft-label { position: absolute; left: 12px; right: 12px; top: 12px; margin: 0 auto; max-width: max-content; background: var(--warn-bg); color: var(--warn-text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; font-weight: 600; text-align: center; box-shadow: var(--shadow); z-index: 6; pointer-events: none; }
 .model-pending { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 8px; padding: 24px; text-align: center; color: var(--muted); }
 .model-pending p { margin: 0; max-width: 46ch; line-height: 1.45; }
 .model-pending .mp-title { color: var(--text); font-size: 18px; font-weight: 650; }

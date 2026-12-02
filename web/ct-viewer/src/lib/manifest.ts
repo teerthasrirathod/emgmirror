@@ -134,8 +134,11 @@ export interface Manifest {
   intensity_units?: string | null
   /** Plain-language notices to show next to the images (e.g. "Limited 3D: this series is not volumetric"). */
   warnings?: string[]
-  /** 'complete' on upload results written after meshing; absent on older results. */
-  stage?: 'complete'
+  /** 'complete' on upload results written after meshing; 'draft' on the coarse CPU draft (`draft/manifest.json`,
+   * ANN-73); absent on older results. */
+  stage?: 'complete' | 'draft'
+  /** Present on draft results only: how coarse the draft is and which model made it. */
+  draft?: DraftInfo
   /** Imaging modality of `volumes.ct`; absent means CT. */
   modality?: string
   /** Free-form provenance. `source.kind` ("pipeline" | "reference") says where the meshes come from, see {@link meshSource}. */
@@ -149,6 +152,11 @@ export interface Manifest {
   processing?: ProcessingSummary
   /** Optional region-aware finding analysis sidecar; independent of segmentation. */
   analysis?: AnalysisReference
+}
+
+export interface DraftInfo {
+  resolution_mm: number
+  source: string
 }
 
 export type MrClassification = 'volumetric' | '2d_multislice'
@@ -194,6 +202,8 @@ export interface JobStatus {
   /** false when retrying the same upload gives the same answer (refused input) */
   retryable?: boolean
   preview?: { ready: boolean; file: string; url: string; seconds?: number }
+  /** CPU draft bones (ANN-73): `file` is relative to the result folder, e.g. `draft/manifest.json`. */
+  draft?: { ready: boolean; file?: string; url?: string; seconds?: number; error_class?: ErrorClass }
 }
 
 /** One structure as the viewer uses it. */
@@ -288,6 +298,18 @@ export async function loadPreview(base: string): Promise<Preview> {
   const p = (await r.json()) as Preview
   if (p.version !== 1 || p.stage !== 'preview' || typeof p.volumes?.ct !== 'string') throw new Error('The preview does not match the supported format.')
   return p
+}
+
+/** Folder of the draft result inside the result folder (meshes are relative to it). */
+export const DRAFT_DIR = 'draft/'
+
+/** The coarse draft model published before the full-quality one (ANN-73). */
+export async function loadDraft(base: string): Promise<Manifest> {
+  const r = await fetch(join(base, DRAFT_DIR + 'manifest.json'), { cache: 'no-store' })
+  if (!r.ok) throw new Error(`Could not read the draft (HTTP ${r.status}).`)
+  const m = (await r.json()) as Manifest
+  if (m.version !== 1 || m.stage !== 'draft' || !hasModel(m)) throw new Error('The draft does not match the supported format.')
+  return m
 }
 
 /** Job ids are 24 lowercase hex characters (see ctapp.server). */

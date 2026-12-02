@@ -252,6 +252,10 @@ def test_server_ct_still_runs_segmentation_and_meshing(jobs, monkeypatch):
     server._process(job)
     st = json.loads((d / "status.json").read_text())
     assert st["state"] == "done", st
+    # ANN-73: on CPU a draft segmentation + mesh pass runs first, then the full pass
+    if server._draft_enabled():
+        assert len(calls) == 4 and "emgmirror.ctseg" in calls[0] and "--fast" in calls[0]
+        calls = calls[2:]
     assert len(calls) == 2 and "emgmirror.ctseg" in calls[0]
     m = json.loads((d / "result" / "manifest.json").read_text())
     assert m["combined"] == {"web": "model.glb"} and m["volumes"]["ct"] == "ct.nii.gz"

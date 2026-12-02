@@ -158,6 +158,10 @@ export const COPY = {
   partialTitle: (skeletal: boolean) => (skeletal ? 'Some bones were not modelled:' : 'Some structures were not modelled:'),
   partialMore: (n: number) => `and ${n} more`,
   modelArrived: '3D bone model ready. Open the 3D model tab to see it.',
+  // CPU draft (ANN-73): a coarse model shown while the full-quality one is built; no measurements on it
+  draftLabel: 'Draft bones (3 mm, coarse): full-quality model still processing.',
+  draftArrived: 'Draft bone model ready. Open the 3D model tab to see it.',
+  modelReplacedDraft: 'Full-quality 3D bone model ready. It has replaced the draft.',
   modelPendingSidebar: 'Structures appear here when the 3D model is ready.',
 
   // volume-only results (MR and other non-CT scans): no segmentation, no 3D model, no HU

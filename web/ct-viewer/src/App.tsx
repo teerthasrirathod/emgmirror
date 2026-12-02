@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
-import { hasModel, join, loadAnalysis, meshSource, loadJob, loadManifest, loadPreview, normalise, scanInfo, validJob, type AnalysisResult, type JobStatus, type Manifest, type Preview, type Structure } from './lib/manifest'
+import { DRAFT_DIR, hasModel, join, loadAnalysis, loadDraft, meshSource, loadJob, loadManifest, loadPreview, normalise, scanInfo, validJob, type AnalysisResult, type JobStatus, type Manifest, type Preview, type Structure } from './lib/manifest'
 import { loadVolume, type VolumeResult } from './lib/volume'
 import { preset, rangeWindow, VOLUME_PRESETS, WINDOW_PRESETS, type VolumePresetName, type WindowState } from './lib/windows'
 import { DEFAULT_CLIP, type ClipState } from './model/clip'
@@ -64,6 +64,10 @@ export default function App() {
   const [preview, setPreview] = useState<Preview | null>(null)
   const manifestLoading = useRef(false)
   const previewLoading = useRef(false)
+  // CPU draft bones (ANN-73): a coarse model shown until the final manifest replaces it; never measured or downloaded
+  const [draft, setDraft] = useState<Manifest | null>(null)
+  const draftLoading = useRef(false)
+  const finalApplied = useRef(false)
   const [volumeOpened, setVolumeOpened] = useState(false)
   const [volPreset, setVolPreset] = useState<VolumePresetName>('bone')
   const [volClip, setVolClip] = useState<VolumeClip>({ on: false, depth: 0, azimuth: 180, elevation: 0 })
@@ -148,7 +152,14 @@ export default function App() {
 
   const applyManifest = useCallback(
     (m: Manifest) => {
+      finalApplied.current = true
       setManifest(m)
+      // the final model replaces a draft shown so far: its structure indices and load state no longer apply
+      setDraft(null)
+      setModelReady(false)
+      setSelected(-1)
+      setIsolated(-1)
+      setHover({ index: -1, x: 0, y: 0 })
       setAnalysis(null)
       setAnalysisError(null)
       if (m.analysis?.file) {
@@ -227,7 +238,7 @@ export default function App() {
       loadManifest(base)
         .then((m) => {
           applyManifest(m)
-          setAnnounce(COPY.modelArrived)
+          setAnnounce(draft ? COPY.modelReplacedDraft : COPY.modelArrived)
         })
         .catch((e) => setError(String(e?.message ?? e)))
       return
@@ -238,7 +249,28 @@ export default function App() {
         .catch(() => undefined)
     }, 5000)
     return () => clearInterval(t)
-  }, [job, manifest, preview, jobStatus, base, applyManifest])
+  }, [job, manifest, preview, jobStatus, base, applyManifest, draft])
+
+  // CPU draft bones (ANN-73): show the coarse model while the full-quality one is still being built
+  const applyDraft = useCallback((d: Manifest) => {
+    if (finalApplied.current) return // the final model arrived first
+    setDraft(d)
+    // no measurements on draft meshes: volumes, areas, QC distances and per-structure files are left out
+    const s = normalise(d).map((x) => ({ ...x, volumeMl: null, areaCm2: null, qc: {}, files: {} }))
+    setStructures(s)
+    setStates(s.map((x) => ({ visible: !/^(body_|skin|subcutaneous_fat|torso_fat)/.test(x.id), opacity: defaultOpacity(x.material, x.id) })))
+    setAnnounce(COPY.draftArrived)
+  }, [])
+
+  useEffect(() => {
+    if (!job || manifest || draft || !jobStatus?.draft?.ready || jobStatus.state !== 'running' || draftLoading.current) return
+    draftLoading.current = true
+    loadDraft(base)
+      .then(applyDraft)
+      .catch(() => {
+        draftLoading.current = false
+      })
+  }, [job, manifest, draft, jobStatus, base, applyDraft])
 
   // a job polled without a preview (opened while queued, or after a retry): open the preview once it is published
   useEffect(() => {
@@ -330,6 +362,11 @@ export default function App() {
     setLoadInfo({ ms: total, triangles: info.triangles })
     ;(window as unknown as { __ctv: unknown }).__ctv = { modelReadyMs: total, triangles: info.triangles }
     setAnnounce(COPY.modelLoaded)
+  }, [])
+
+  const onDraftLoaded = useCallback((info: { ms: number; triangles: number }) => {
+    setModelReady(true)
+    ;(window as unknown as { __ctvDraft: unknown }).__ctvDraft = { triangles: info.triangles }
   }, [])
 
   const onVolumeStatus = useCallback((s: { loading: boolean; error?: string; ms?: number }) => {
@@ -462,6 +499,19 @@ export default function App() {
   // footer wording follows where the meshes come from; an upload still in preview will get ours
   const shapesFrom = manifest ? meshSource(manifest) : preview ? 'pipeline' : 'unknown'
   const modelFailed = !manifest && !noModel && jobStatus?.state === 'failed'
+  // the draft is shown only while the final model is still being built
+  const shownDraft = !manifest && !modelFailed && hasModel(draft) ? draft : null
+  const meshManifest = manifest ?? shownDraft
+  const meshBase = manifest ? base : join(base, DRAFT_DIR)
+  // the full-quality pass failed: the draft's structures leave with it (the failure panel explains what happened)
+  useEffect(() => {
+    if (!modelFailed || !draft) return
+    setDraft(null)
+    setStructures([])
+    setStates([])
+    setSelected(-1)
+    setIsolated(-1)
+  }, [modelFailed, draft])
   // an upload job with nothing to show yet: waiting for the scan to be read, or failed before that
   const jobOnly = !!job && !manifest && !preview && !!jobStatus && jobStatus.state !== 'done'
   // volume-only results have no labels unless the manifest lists them
@@ -605,7 +655,7 @@ export default function App() {
           !manifest &&
           preview && (
             <p className="source-note" role="note">
-              {modelFailed ? COPY.modelFailed : COPY.modelPendingSidebar}
+              {modelFailed ? COPY.modelFailed : shownDraft ? COPY.draftLabel : COPY.modelPendingSidebar}
             </p>
           )
         )}
@@ -662,7 +712,7 @@ export default function App() {
         )}
 
         <section className={`view model-view ${tab === 'model' ? '' : 'hidden'}`} aria-label={COPY.tabModel}>
-          {modelOk && (
+          {(modelOk || shownDraft) && (
             <div className="toolbar" role="toolbar" aria-label={COPY.viewToolbar}>
               <div className="group" role="group" aria-label={COPY.cameraLabel}>
                 {PRESETS.map((p) => (
@@ -680,6 +730,7 @@ export default function App() {
                   </button>
                 ))}
               </div>
+              {modelOk && (<>
               <div className="group" role="group" aria-label={COPY.cutLabel}>
                 <span className="group-label">{COPY.cutLabel}</span>
                 {(['off', 'plane', 'box'] as const).map((m) => (
@@ -705,6 +756,7 @@ export default function App() {
                   </span>
                 )}
               </div>
+              </>)}
             </div>
           )}
 
@@ -742,15 +794,16 @@ export default function App() {
           )}
 
           <div className="canvas-wrap" data-testid="model-canvas" tabIndex={0} role="img" aria-roledescription={COPY.canvasRole} aria-label={COPY.canvasLabel}>
-            {modelOk && (
+            {hasModel(meshManifest) && (
               <Suspense fallback={null}>
                 <ModelView
-                  glbUrl={join(base, manifest.combined.web)}
+                  key={manifest ? 'final' : 'draft'}
+                  glbUrl={join(meshBase, meshManifest.combined.web)}
                   structures={structures}
                   states={effStates}
                   volume={volume}
-                  lpsToGltf={manifest.lps_to_gltf}
-                  clip={clip}
+                  lpsToGltf={meshManifest.lps_to_gltf}
+                  clip={modelOk ? clip : DEFAULT_CLIP}
                   window={win}
                   ctOpacity={ctOpacity}
                   isolated={isolated}
@@ -759,7 +812,7 @@ export default function App() {
                   dark={dark || reference}
                   reducedMotion={reducedMotion}
                   lowPower={lowPower}
-                  onLoaded={onLoaded}
+                  onLoaded={modelOk ? onLoaded : onDraftLoaded}
                   onError={setError}
                   onHover={(index, x, y) => setHover({ index, x, y })}
                   onPick={onPick}
@@ -769,12 +822,12 @@ export default function App() {
                   erasures={erasures}
                   hoverEnabled={!reference}
                   orientEl={orientRef}
-                  measuring={measuring}
-                  measurePts={measurePts}
+                  measuring={modelOk && measuring}
+                  measurePts={modelOk ? measurePts : []}
                   onMeasure={(p) => setMeasurePts((prev) => (prev.length >= 2 ? [p] : [...prev, p]))}
                   measureEl={measureRef}
-                  onLocate={link.enabled ? (pt) => link.fromModel([pt.x, pt.y, pt.z]) : undefined}
-                  marker={link.gltf}
+                  onLocate={modelOk && link.enabled ? (pt) => link.fromModel([pt.x, pt.y, pt.z]) : undefined}
+                  marker={modelOk ? link.gltf : null}
                 />
               </Suspense>
             )}
@@ -786,7 +839,7 @@ export default function App() {
                 {`Distance ${(measurePts[0].distanceTo(measurePts[1]) * 1000).toFixed(1)} millimetres`}
               </p>
             )}
-            {modelOk && !modelReady && !error && (
+            {(modelOk || shownDraft) && !modelReady && !error && (
               <div className="loading" role="status">
                 <span className="spinner" aria-hidden="true" />
                 {COPY.loadingModel}
@@ -806,7 +859,12 @@ export default function App() {
                 </button>
               </div>
             )}
-            {!manifest && preview && !noModel && (
+            {shownDraft && (
+              <div className="draft-label" role="status" data-testid="draft-label">
+                {COPY.draftLabel}
+              </div>
+            )}
+            {!manifest && preview && !noModel && !shownDraft && (
               <div className={`model-pending ${modelFailed ? 'failed' : ''}`} role="status" aria-live="polite" data-testid="model-pending">
                 {!modelFailed && <span className="spinner" aria-hidden="true" />}
                 {modelFailed && job && jobStatus ? (
@@ -874,7 +932,7 @@ export default function App() {
                       {excluded.has(sel.id) ? COPY.include : COPY.exclude}
                     </button>
                   )}
-                  {!reference && <FileLinks s={sel} base={base} />}
+                  {!reference && modelOk && <FileLinks s={sel} base={base} />}
                 </div>
               </div>
             )}
